@@ -72,3 +72,7 @@ Quit the app and delete:
 ## Author
 
 Lucas Renan Cardoso Vidal
+
+## License
+
+[MIT](LICENSE): use, modify and distribute it, keeping the copyright notice.
