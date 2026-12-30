@@ -1,5 +1,10 @@
 ## Novidades
 
+**1.1.1**: nos Ajustes, uma matéria que já tem grupo não aparece mais como opção
+nos outros.
+
+**1.1**:
+
 - **Windows**: o app agora funciona no Windows 10 e 11, com ícone na bandeja,
   avisos, tema claro ou escuro e início automático.
 - **Pacotes** para Debian e Ubuntu, Fedora, Arch e outros Linux.
@@ -11,6 +16,11 @@ O instalador do Windows não tem assinatura paga, então o SmartScreen pode avis
 que o app não é conhecido: **Mais informações > Executar assim mesmo**.
 
 ## What's new
+
+**1.1.1**: in Settings, a subject that already has a group is no longer offered in
+the others.
+
+**1.1**:
 
 - **Windows**: the app now runs on Windows 10 and 11.
 - **Packages** for Debian and Ubuntu, Fedora, Arch and other Linux systems.

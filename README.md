@@ -70,7 +70,8 @@ falta aparece no Timer, no Progresso, no menu da bandeja e nas notificações.
 ## Grupos
 
 Em **Ajustes > Grupos**, crie grupos como "Música" ou "Engenharia elétrica" e
-clique nas matérias que fazem parte de cada um. Cada matéria fica em um grupo só.
+clique nas matérias que fazem parte de cada um. Cada matéria fica em um grupo só:
+para mudá-la, desmarque no atual e ela volta a aparecer nos outros.
 Com o filtro de grupo, as listas de matérias mostram só as do grupo escolhido.
 Eles organizam a escolha de matéria no Timer, na Agenda e na bandeja, e o
 Progresso mostra as horas somadas. Remover um grupo não remove as matérias.

@@ -1081,8 +1081,8 @@ impl Window {
             )
         } else {
             t!(
-                "Clique nas matérias que fazem parte de cada grupo. Cada uma fica em um só.",
-                "Click the subjects that belong to each group. Each one stays in a single group."
+                "Clique nas matérias de cada grupo. As que já têm outro grupo não aparecem: desmarque lá para mudar.",
+                "Click the subjects of each group. Those already in another group are hidden: deselect them there to move."
             )
         };
         ui.label(RichText::new(note).size(13.0).color(pal().muted));
@@ -1106,24 +1106,33 @@ impl Window {
             });
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                // As que já estão em outro grupo não aparecem neste.
+                let mut empty = true;
                 for subject in &config.materias {
-                    let p = pal();
                     let member = group.materias.contains(subject);
+                    if !member && config.group_of(subject).is_some() {
+                        continue;
+                    }
+                    empty = false;
+                    let p = pal();
                     let color = if member { p.on_accent } else { p.text };
                     let button = Button::selectable(member, RichText::new(subject).color(color))
                         .fill(if member { p.accent } else { p.raised })
                         .frame_when_inactive(true)
                         .truncate()
                         .corner_radius(BUTTON_RADIUS);
-                    let mut response = hand(ui.add(button));
-                    if let Some(other) = config.group_of(subject).filter(|_| !member) {
-                        response =
-                            response.on_hover_text(tf!("Agora em {other}", "Now in {other}"));
-                    }
+                    let response = hand(ui.add(button));
                     if response.clicked() {
                         let target = (!member).then(|| group.nome.clone());
                         (self.send)(Request::SetGroup(subject.clone(), target));
                     }
+                }
+                if empty {
+                    let text = t!(
+                        "Todas as matérias já estão em outros grupos. Adicione uma nova acima.",
+                        "Every subject is already in another group. Add a new one above."
+                    );
+                    ui.label(RichText::new(text).size(13.0).color(pal().muted));
                 }
             });
         }
@@ -2192,10 +2201,27 @@ mod tests {
             Request::RemoveGroup("Música".into()),
         ];
         assert_eq!(*sent.borrow(), expected);
+        // Em outro grupo, a matéria já escolhida some das opções.
+        let count = |h: &Harness<Window>, name| h.query_all_by_label(name).count();
+        let (leitura, projeto) = (count(&h, "Leitura"), count(&h, "Projeto"));
+        let mut changed = snapshot();
+        changed.config.add_group("Música");
+        changed.config.set_group("Leitura", Some("Música"));
+        changed.config.add_group("Exatas");
+        tx.send(changed.clone()).unwrap();
+        h.run();
+        assert_eq!(count(&h, "Leitura"), leitura);
+        assert_eq!(count(&h, "Projeto"), projeto + 1);
+        for subject in changed.config.materias.clone() {
+            changed.config.set_group(&subject, Some("Música"));
+        }
+        tx.send(changed).unwrap();
+        h.run();
+        h.get_by_label_contains("já estão em outros grupos");
         h.state_mut().tab = Tab::Stats;
         h.run();
         h.get_by_label("Grupos nos últimos 7 dias");
-        h.get_by_label("50min (0min no total)");
+        h.get_by_label("50min (6h40 no total)");
     }
 
     #[test]
