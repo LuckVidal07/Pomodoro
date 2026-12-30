@@ -55,11 +55,7 @@ impl Language {
 
     fn is_english(self) -> bool {
         match self {
-            Language::Auto => {
-                let vars = ["LC_ALL", "LC_MESSAGES", "LANG"];
-                let mut values = vars.iter().filter_map(|v| std::env::var(v).ok());
-                !is_portuguese(&values.find(|v| !v.is_empty()).unwrap_or_default())
-            }
+            Language::Auto => !is_portuguese(&crate::system::locale()),
             Language::Pt => false,
             Language::En => true,
         }

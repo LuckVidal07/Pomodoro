@@ -7,7 +7,7 @@ use std::{fs, io};
 use serde::{Deserialize, Serialize};
 
 use crate::agenda::Slot;
-use crate::config::{Config, Goal, MAX_GOAL_HOURS, clean_subject};
+use crate::config::{Config, Goal, Group, MAX_GOAL_HOURS, clean_subject};
 use crate::history::Record;
 
 const VERSION: u32 = 1;
@@ -23,6 +23,8 @@ pub struct Backup {
     pub metas: Vec<Goal>,
     #[serde(default)]
     pub cronograma: Vec<Slot>,
+    #[serde(default)]
+    pub grupos: Vec<Group>,
 }
 
 impl Backup {
@@ -33,6 +35,7 @@ impl Backup {
             registros,
             metas: config.metas,
             cronograma: config.cronograma,
+            grupos: config.grupos,
         }
     }
 
@@ -68,6 +71,13 @@ impl Backup {
             *subject = clean_subject(subject);
         }
         backup.materias.retain(|s| !s.is_empty());
+        for group in &mut backup.grupos {
+            group.nome = clean_subject(&group.nome);
+            for subject in &mut group.materias {
+                *subject = clean_subject(subject);
+            }
+        }
+        backup.grupos.retain(|g| !g.nome.is_empty());
         for goal in &mut backup.metas {
             goal.materia = clean_subject(&goal.materia);
             if !(1..=MAX_GOAL_HOURS).contains(&goal.horas) {

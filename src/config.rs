@@ -27,6 +27,14 @@ pub struct Goal {
     pub por_semana: bool,
 }
 
+/// Matérias reunidas sob um nome, como "Música". Cada uma fica em um grupo só.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Group {
+    pub nome: String,
+    #[serde(default)]
+    pub materias: Vec<String>,
+}
+
 pub const MAX_GOAL_HOURS: u32 = 1000;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -50,6 +58,7 @@ pub struct Config {
     /// Matérias que o usuário tirou da tela de conquistas. O tempo delas
     /// continua no histórico e no total.
     pub conquistas_removidas: Vec<String>,
+    pub grupos: Vec<Group>,
     pub metas: Vec<Goal>,
     pub cronograma: Vec<Slot>,
 }
@@ -69,6 +78,7 @@ impl Default for Config {
             materia_atual: pick(DEFAULT_SUBJECTS[0]).into(),
             materias: DEFAULT_SUBJECTS.iter().map(|s| pick(*s).into()).collect(),
             conquistas_removidas: Vec::new(),
+            grupos: Vec::new(),
             metas: Vec::new(),
             aviso_agenda: true,
             idioma: Language::Auto,
@@ -134,6 +144,25 @@ impl Config {
             config.materia_atual = first.clone();
         }
         config.materias = subjects;
+        let mut groups: Vec<Group> = Vec::new();
+        for group in config.grupos {
+            let name = clean_subject(&group.nome);
+            if name.is_empty() || groups.iter().any(|g| g.nome == name) {
+                continue;
+            }
+            let mut members: Vec<String> = Vec::new();
+            for subject in group.materias.iter().map(|s| clean_subject(s)) {
+                let taken = groups.iter().any(|g| g.materias.contains(&subject));
+                if !taken && !members.contains(&subject) && config.materias.contains(&subject) {
+                    members.push(subject);
+                }
+            }
+            groups.push(Group {
+                nome: name,
+                materias: members,
+            });
+        }
+        config.grupos = groups;
         let mut goals: Vec<Goal> = Vec::new();
         for mut goal in config.metas {
             goal.materia = clean_subject(&goal.materia);
@@ -184,6 +213,49 @@ impl Config {
         fs::rename(temp, path)
     }
 
+    /// As matérias separadas por grupo, na ordem da lista, e por fim as que
+    /// não têm um. Grupos vazios ficam de fora.
+    pub fn subjects_by_group(&self) -> Vec<(Option<&str>, Vec<&String>)> {
+        let of = |group: Option<&str>| -> Vec<&String> {
+            let subjects = self.materias.iter();
+            subjects.filter(|s| self.group_of(s) == group).collect()
+        };
+        let names = self.grupos.iter().map(|g| Some(g.nome.as_str()));
+        names
+            .chain([None])
+            .map(|group| (group, of(group)))
+            .filter(|(_, subjects)| !subjects.is_empty())
+            .collect()
+    }
+
+    pub fn group_of(&self, subject: &str) -> Option<&str> {
+        let group = self
+            .grupos
+            .iter()
+            .find(|g| g.materias.iter().any(|s| s == subject));
+        group.map(|g| g.nome.as_str())
+    }
+
+    pub fn add_group(&mut self, name: &str) {
+        let nome = clean_subject(name);
+        if !nome.is_empty() && !self.grupos.iter().any(|g| g.nome == nome) {
+            self.grupos.push(Group {
+                nome,
+                materias: Vec::new(),
+            });
+        }
+    }
+
+    /// Muda a matéria de grupo ou, com `None`, tira do grupo em que está.
+    pub fn set_group(&mut self, subject: &str, group: Option<&str>) {
+        for g in &mut self.grupos {
+            g.materias.retain(|s| s != subject);
+            if group == Some(&g.nome) && self.materias.iter().any(|s| s == subject) {
+                g.materias.push(subject.into());
+            }
+        }
+    }
+
     fn to_toml(&self) -> String {
         let quote = |s: &str| toml::Value::String(s.into()).to_string();
         let subjects: String = self
@@ -193,6 +265,15 @@ impl Config {
             .collect();
         let removed = self.conquistas_removidas.iter().map(|s| quote(s));
         let removed: Vec<String> = removed.collect();
+        let groups: String = self
+            .grupos
+            .iter()
+            .map(|g| {
+                let members: Vec<_> = g.materias.iter().map(|s| quote(s)).collect();
+                let (name, members) = (quote(&g.nome), members.join(", "));
+                format!("\n[[grupos]]\nnome = {name}\nmaterias = [{members}]\n")
+            })
+            .collect();
         let goals: String = self
             .metas
             .iter()
@@ -246,6 +327,7 @@ impl Config {
              materias = [\n{}]\n\n\
              # Matérias tiradas da tela de conquistas (o histórico fica)\n\
              conquistas_removidas = [{}]\n\n\
+             # Grupos de matérias. Cada matéria fica em um grupo só\n{}\n\
              # Horas a estudar de cada matéria, por semana ou no total\n{}\n\
              # Cronograma: dia de \"seg\" a \"dom\"\n{}",
             self.foco_min,
@@ -263,6 +345,7 @@ impl Config {
             quote(&self.materia_atual),
             subjects,
             removed.join(", "),
+            groups,
             goals,
             slots,
         )
@@ -295,6 +378,10 @@ mod tests {
             som: false,
             materia_atual: "Lab. \"RLC\" \\ C:".into(),
             materias: vec!["Física".into(), "Lab. \"RLC\" \\ C:".into()],
+            grupos: vec![Group {
+                nome: "Exatas \"1\"".into(),
+                materias: vec!["Física".into()],
+            }],
             metas: vec![Goal {
                 materia: "Lab. \"RLC\" \\ C:".into(),
                 horas: 12,
@@ -328,6 +415,38 @@ mod tests {
         ] {
             assert!(Config::parse(text).is_err(), "{text}");
         }
+    }
+
+    #[test]
+    fn cada_materia_fica_em_um_grupo_so() {
+        let mut config = Config::parse(
+            "materias = ['Violão', 'Canto', 'Cálculo']\n\
+             [[grupos]]\nnome = ' Música '\nmaterias = ['Canto', 'Sumiu', 'Violão']\n\
+             [[grupos]]\nnome = 'Exatas'\nmaterias = ['Canto']\n\
+             [[grupos]]\nnome = 'Música'\n[[grupos]]\nnome = ' '",
+        )
+        .unwrap();
+        assert_eq!(config.grupos.len(), 2);
+        assert_eq!(config.grupos[0].materias, ["Canto", "Violão"]);
+        assert!(config.grupos[1].materias.is_empty());
+        config.set_group("Canto", Some("Exatas"));
+        config.set_group("Sumiu", Some("Exatas"));
+        let names = |c: &Config| -> Vec<(Option<String>, String)> {
+            let sections = c.subjects_by_group();
+            let text = |v: Vec<&String>| v.into_iter().cloned().collect::<Vec<_>>().join(",");
+            sections
+                .into_iter()
+                .map(|(g, s)| (g.map(Into::into), text(s)))
+                .collect()
+        };
+        let expected = [
+            (Some("Música".into()), "Violão".into()),
+            (Some("Exatas".into()), "Canto".into()),
+            (None, "Cálculo".into()),
+        ];
+        assert_eq!(names(&config), expected);
+        config.set_group("Violão", None);
+        assert_eq!(config.group_of("Violão"), None);
     }
 
     #[test]

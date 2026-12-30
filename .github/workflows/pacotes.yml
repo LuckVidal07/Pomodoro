@@ -1,0 +1,168 @@
+# Testa o app e gera os pacotes de Linux e Windows. Uma tag "v1.2.3" publica
+# também a versão, com os pacotes, na página de Releases.
+name: Pacotes
+
+on:
+  push:
+    branches: [main, pacotes]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  linux:
+    # A mais antiga disponível, para o app abrir também em sistemas antigos.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal --component clippy
+      - run: cargo test --locked
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo build --release --locked
+      - name: Gerar pacotes
+        env:
+          NFPM: nfpm_2.49.2_Linux_x86_64.tar.gz
+          NFPM_SHA256: 494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15
+        run: |
+          curl -fsSLO "https://github.com/goreleaser/nfpm/releases/download/v2.49.2/$NFPM"
+          echo "$NFPM_SHA256  $NFPM" | sha256sum -c
+          mkdir -p ferramentas saida && tar -xzf "$NFPM" -C ferramentas nfpm
+          export VERSION=$(target/release/pomodoro --version | awk 'NR == 1 { print $2 }')
+          for type in deb rpm archlinux; do
+            ferramentas/nfpm package -f pacotes/linux/nfpm.yaml -p "$type" -t saida/
+          done
+          folder="Pomodoro-$VERSION-linux-x64"
+          mkdir "$folder"
+          cp target/release/pomodoro pomodoro-chama.svg LICENSE README.md README.en.md pacotes/linux/pomodoro.desktop "$folder"
+          tar -czf "saida/$folder.tar.gz" "$folder"
+          ls -l saida
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux
+          path: saida/*
+          if-no-files-found: error
+
+  instalar-no-linux:
+    needs: linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: debian:12
+            install: apt-get update -q && apt-get install -qy ./saida/*.deb
+          - image: ubuntu:24.04
+            install: apt-get update -q && apt-get install -qy ./saida/*.deb
+          - image: fedora:latest
+            install: dnf install -qy ./saida/*.rpm
+          - image: archlinux:latest
+            install: pacman -Syu --noconfirm --needed && pacman -U --noconfirm ./saida/*.pkg.tar.zst
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux
+          path: saida
+      - run: |
+          docker run --rm -v "$PWD/saida:/saida" "${{ matrix.image }}" sh -ec '
+            ${{ matrix.install }}
+            pomodoro --version
+            pomodoro --summary
+            ! ldd /usr/bin/pomodoro | grep "not found"
+            ls /usr/share/applications/pomodoro.desktop /usr/share/icons/hicolor/scalable/apps/pomodoro-chama.svg'
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal --component clippy
+      - run: cargo test --locked
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Compilar
+        env:
+          # Dispensa instalar o Visual C++ Redistributable.
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo build --release --locked
+      - name: Gerar pacotes
+        run: |
+          $version = (cargo pkgid) -replace '.*[#@]', ''
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup --yes --no-progress; if ($LASTEXITCODE) { exit 1 } }
+          & $iscc /Qp "/DVersion=$version" pacotes\windows\instalador.iss
+          if ($LASTEXITCODE) { exit 1 }
+          $folder = "Pomodoro-$version-windows-x64"
+          New-Item -ItemType Directory $folder | Out-Null
+          Copy-Item target\release\pomodoro.exe, README.md, README.en.md $folder
+          Copy-Item LICENSE "$folder\LICENSE.txt"
+          Compress-Archive $folder "saida\$folder.zip"
+          Get-ChildItem saida
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows
+          path: saida/*
+          if-no-files-found: error
+      - name: Instalar
+        run: |
+          $setup = (Get-Item saida\*-instalador.exe).FullName
+          $p = Start-Process $setup '/VERYSILENT /SUPPRESSMSGBOXES' -Wait -PassThru
+          if ($p.ExitCode) { throw "instalador: $($p.ExitCode)" }
+          Get-ChildItem "$env:LOCALAPPDATA\Programs\Pomodoro"
+          if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Pomodoro.lnk")) { throw 'sem atalho' }
+      - name: Usar o app instalado
+        env:
+          MESA: mesa3d-26.3.3-release-msvc.7z
+          MESA_SHA256: 13e1eac06eae95235d9fc539479e76249aae620073db2a9f3724c25a4d92f48c
+        run: |
+          # A máquina de teste não tem placa de vídeo: o Mesa desenha no lugar
+          # dela. Só o teste usa isso; não vai nos pacotes.
+          curl.exe -fsSLO "https://github.com/pal1000/mesa-dist-win/releases/download/26.3.3/$env:MESA"
+          if ((Get-FileHash $env:MESA).Hash -ne $env:MESA_SHA256) { throw 'Mesa: soma diferente' }
+          7z e $env:MESA -omesa x64\opengl32.dll x64\libgallium_wgl.dll | Out-Null
+          $app = "$env:LOCALAPPDATA\Programs\Pomodoro"
+          Copy-Item mesa\*.dll $app
+          try { .\pacotes\windows\testar.ps1 -Exe "$app\pomodoro.exe" -Out fotos }
+          finally { Remove-Item "$app\opengl32.dll", "$app\libgallium_wgl.dll" -ErrorAction SilentlyContinue }
+      - name: Desinstalar
+        run: |
+          $app = "$env:LOCALAPPDATA\Programs\Pomodoro"
+          Start-Process "$app\pomodoro.exe" '--bandeja'; Start-Sleep 3
+          Start-Process "$app\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES' -Wait; Start-Sleep 3
+          if (Get-Process pomodoro -ErrorAction SilentlyContinue) { throw 'o app continuou aberto' }
+          if (Test-Path "$app\pomodoro.exe") { throw 'o app continuou instalado' }
+          if (-not (Test-Path "$env:APPDATA\pomodoro\config.toml")) { throw 'os dados foram apagados' }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: fotos
+          path: fotos
+
+  publicar:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, instalar-no-linux, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: "{linux,windows}"
+          path: saida
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          grep -qx "version = \"${TAG#v}\"" Cargo.toml
+          (cd saida && sha256sum * > SHA256SUMS.txt)
+          gh release create "$TAG" saida/* --verify-tag --title "Pomodoro ${TAG#v}" --notes-file pacotes/novidades.md

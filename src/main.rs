@@ -1,3 +1,6 @@
+// No Windows, um app de janela não abre um terminal junto.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 // Primeiro, porque os outros módulos usam as macros dele.
 #[macro_use]
 mod i18n;
@@ -18,6 +21,7 @@ mod system;
 mod theme;
 mod timer;
 mod tips;
+mod tray;
 mod window;
 
 use std::error::Error;
@@ -29,9 +33,6 @@ use std::thread;
 use std::time::Duration;
 
 use chrono::Local;
-use ksni::blocking::TrayMethods;
-use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
-use signal_hook::iterator::Signals;
 
 use app::{App, Cmd, count};
 use config::Config;
@@ -72,6 +73,12 @@ and right click opens the menu.",
 fn main() -> ExitCode {
     i18n::set(saved_language());
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if !matches!(
+        args.first().map(String::as_str),
+        None | Some("--bandeja" | "--janela")
+    ) {
+        system::attach_console();
+    }
     let result = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] => open_window(Tab::Timer),
         ["--bandeja" | "--tray"] => run_tray(),
@@ -158,27 +165,10 @@ fn run_tray() -> Result<(), Box<dyn Error>> {
     let history = History::load(&history_path())?;
 
     let (tx, rx) = mpsc::channel();
-    let mut signals = Signals::new([SIGINT, SIGTERM, SIGHUP])?;
-    let signal_tx = tx.clone();
-    thread::spawn(move || {
-        for signal in signals.forever() {
-            log::info!(
-                "{}",
-                tf!(
-                    "O sistema pediu para encerrar (sinal {signal})",
-                    "The system asked to quit (signal {signal})"
-                )
-            );
-            let _ = signal_tx.send(Cmd::Quit);
-        }
-    });
-
     let windows = Windows::listen(tx.clone())?;
 
-    // No login, o app pode abrir antes do painel: nesse caso ele espera.
-    let tray = App::new(config_path(), history, tx)
-        .assume_sni_available(true)
-        .spawn()?;
+    let app = App::new(config_path(), history, tx.clone());
+    let tray = tray::spawn(app, tx)?;
 
     loop {
         let cmd = match rx.recv_timeout(Duration::from_secs(1)) {

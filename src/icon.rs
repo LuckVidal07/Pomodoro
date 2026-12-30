@@ -4,12 +4,9 @@
 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
-use ksni::Icon;
-
 use crate::theme::Rgb;
+use crate::tray::{ICON_SIZES, Icon};
 
-/// 22/24 px para telas comuns, os demais para telas com escala maior.
-const SIZES: [usize; 4] = [22, 24, 48, 64];
 /// Amostras por eixo em cada pixel, para suavizar as bordas.
 const SAMPLES: usize = 4;
 
@@ -54,7 +51,7 @@ pub fn render(look: Look) -> Vec<Icon> {
         Glyph::Clock => HANDS.to_vec(),
         Glyph::Minutes(m) => number(m.min(99)),
     };
-    SIZES
+    ICON_SIZES
         .iter()
         .map(|&size| render_size(look, &strokes, size))
         .collect()

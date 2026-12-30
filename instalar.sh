@@ -31,16 +31,7 @@ icons="$data/icons/hicolor/scalable/apps"
 install -Dm644 pomodoro-chama.svg "$icons/pomodoro-chama.svg"
 touch "$data/icons/hicolor" # faz o painel perceber o ícone novo
 mkdir -p "$data/applications"
-cat > "$data/applications/pomodoro.desktop" <<EOF
-[Desktop Entry]
-Type=Application
-Name=Pomodoro
-Comment=Focus timer that tracks study time by subject
-Comment[pt]=Timer de foco com registro de estudo por matéria
-Exec="$bin/pomodoro"
-Icon=pomodoro-chama
-Categories=Education;Utility;
-EOF
+sed "s|^Exec=.*|Exec=\"$bin/pomodoro\"|" pacotes/linux/pomodoro.desktop > "$data/applications/pomodoro.desktop"
 
 if command -v kbuildsycoca6 > /dev/null; then
     kbuildsycoca6 > /dev/null 2>&1 || true

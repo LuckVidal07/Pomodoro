@@ -7,7 +7,6 @@ mod tips;
 
 use std::cell::Cell;
 use std::error::Error;
-use std::process::Command;
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, OnceLock};
 use std::thread;
@@ -30,7 +29,7 @@ use crate::i18n::{self, Language, pick};
 use crate::ipc::{Connection, Event, GoalProgress, Request, Snapshot, Tab};
 use crate::mascot::{ICE, Mood, paint_flame, paint_mascot, paint_snowflake};
 use crate::streak::{DayStatus, FREEZE_EVERY, MAX_FREEZES, Streak};
-use crate::system::{APP_ID, APP_NAME, AUTHOR, VERSION};
+use crate::system::{self, APP_ID, APP_NAME, AUTHOR, VERSION};
 use crate::theme::{Rgb, Theme, Watcher, mix};
 use crate::timer::Phase;
 
@@ -115,19 +114,23 @@ pub fn run(mut connection: Connection, mut tab: Tab) -> Result<(), Box<dyn Error
     let (tx, rx) = channel();
     let (tab_tx, tab_rx) = channel();
     i18n::set(first.config.idioma);
+    let viewport = ViewportBuilder::default()
+        .with_app_id(APP_ID)
+        .with_title(APP_NAME)
+        .with_inner_size([440.0, 660.0])
+        .with_min_inner_size([400.0, 600.0]);
+    // No Linux, o ícone vem do atalho do menu de aplicativos.
+    #[cfg(windows)]
+    let viewport = viewport.with_icon(eframe::icon_data::from_png_bytes(system::ICON_PNG)?);
     let options = eframe::NativeOptions {
-        viewport: ViewportBuilder::default()
-            .with_app_id(APP_ID)
-            .with_title(APP_NAME)
-            .with_inner_size([440.0, 660.0])
-            .with_min_inner_size([400.0, 600.0]),
+        viewport,
         ..Default::default()
     };
     eframe::run_native(
         APP_NAME,
         options,
         Box::new(move |cc| {
-            let watcher = Watcher::new();
+            let watcher = Watcher::new(false);
             apply_style(&cc.egui_ctx, watcher.theme());
             let ctx = cc.egui_ctx.clone();
             thread::spawn(move || {
@@ -178,6 +181,7 @@ struct Window {
     /// Ajustes em edição, enviados quando o usuário solta o controle.
     draft: Config,
     new_subject: String,
+    new_group: String,
     /// Dia da semana, com 0 na segunda-feira.
     today: usize,
     slot: agenda::Draft,
@@ -207,6 +211,7 @@ impl Window {
             send,
             tab,
             new_subject: String::new(),
+            new_group: String::new(),
             watcher: None,
         }
     }
@@ -399,11 +404,7 @@ impl Window {
             .truncate()
             .selected_text(current)
             .show_ui(ui, |ui| {
-                for subject in &self.state.config.materias {
-                    if ui.selectable_label(subject == current, subject).clicked() {
-                        chosen = Some(subject.clone());
-                    }
-                }
+                chosen = subject_choices(ui, &self.state.config, current);
             })
             .response
             .on_hover_text(t!("Matéria", "Subject"));
@@ -624,6 +625,10 @@ impl Window {
                 self.week_chart(ui);
             });
             ui.add_space(8.0);
+            if s.config.grupos.iter().any(|g| !g.materias.is_empty()) {
+                card(ui, |ui| groups_card(ui, s));
+                ui.add_space(8.0);
+            }
             card(ui, |ui| {
                 heading(
                     ui,
@@ -770,6 +775,8 @@ impl Window {
             card(ui, |ui| self.toggles(ui));
             ui.add_space(8.0);
             card(ui, |ui| self.subject_settings(ui));
+            ui.add_space(8.0);
+            card(ui, |ui| self.group_settings(ui));
             ui.add_space(8.0);
             card(ui, |ui| self.backup_settings(ui));
             ui.add_space(8.0);
@@ -941,22 +948,10 @@ impl Window {
 
     fn subject_settings(&mut self, ui: &mut Ui) {
         heading(ui, t!("Matérias", "Subjects"));
-        ui.horizontal(|ui| {
-            let input = TextEdit::singleline(&mut self.new_subject)
-                .hint_text(RichText::new(t!("Nova matéria", "New subject")).color(pal().muted))
-                .margin(Margin::symmetric(10, 7))
-                .desired_width(ui.available_width() - 120.0);
-            let input = ui.add(input);
-            let enter = input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            let ready = !self.new_subject.trim().is_empty();
-            let button = Button::new(t!("Adicionar", "Add"))
-                .corner_radius(BUTTON_RADIUS)
-                .min_size(vec2(90.0, 32.0));
-            if (ui.add_enabled(ready, button).clicked() || enter) && ready {
-                (self.send)(Request::AddSubject(std::mem::take(&mut self.new_subject)));
-                input.request_focus();
-            }
-        });
+        if let Some(name) = add_field(ui, &mut self.new_subject, t!("Nova matéria", "New subject"))
+        {
+            (self.send)(Request::AddSubject(name));
+        }
         let note = t!(
             "Clique em \"definir\" ou arraste para escolher as horas a estudar de cada matéria. Zero remove a meta.",
             "Click \"set\" or drag to choose how many hours to study each subject. Zero removes the goal."
@@ -994,6 +989,109 @@ impl Window {
     }
 }
 
+impl Window {
+    fn group_settings(&mut self, ui: &mut Ui) {
+        heading(ui, t!("Grupos", "Groups"));
+        let hint = t!("Novo grupo, como Música", "New group, like Music");
+        if let Some(name) = add_field(ui, &mut self.new_group, hint) {
+            (self.send)(Request::AddGroup(name));
+        }
+        let config = &self.state.config;
+        let note = if config.grupos.is_empty() {
+            t!(
+                "Reúna matérias parecidas para achá-las mais rápido e ver as horas somadas.",
+                "Gather similar subjects to find them faster and see their hours added up."
+            )
+        } else {
+            t!(
+                "Clique nas matérias que fazem parte de cada grupo. Cada uma fica em um só.",
+                "Click the subjects that belong to each group. Each one stays in a single group."
+            )
+        };
+        ui.label(RichText::new(note).size(13.0).color(pal().muted));
+        for group in &config.grupos {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let text = RichText::new(t!("Remover grupo", "Remove group"));
+                    let button = Button::new(text.size(13.0).color(pal().muted)).frame(false);
+                    let button = hand(ui.add(button)).on_hover_text(t!(
+                        "As matérias dele continuam na lista",
+                        "Its subjects stay in the list"
+                    ));
+                    if button.clicked() {
+                        (self.send)(Request::RemoveGroup(group.nome.clone()));
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(egui::Label::new(RichText::new(&group.nome).strong()).truncate());
+                    });
+                });
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                for subject in &config.materias {
+                    let p = pal();
+                    let member = group.materias.contains(subject);
+                    let color = if member { p.on_accent } else { p.text };
+                    let button = Button::selectable(member, RichText::new(subject).color(color))
+                        .fill(if member { p.accent } else { p.raised })
+                        .frame_when_inactive(true)
+                        .truncate()
+                        .corner_radius(BUTTON_RADIUS);
+                    let mut response = hand(ui.add(button));
+                    if let Some(other) = config.group_of(subject).filter(|_| !member) {
+                        response =
+                            response.on_hover_text(tf!("Agora em {other}", "Now in {other}"));
+                    }
+                    if response.clicked() {
+                        let target = (!member).then(|| group.nome.clone());
+                        (self.send)(Request::SetGroup(subject.clone(), target));
+                    }
+                }
+            });
+        }
+    }
+}
+
+/// Horas somadas das matérias de cada grupo.
+fn groups_card(ui: &mut Ui, s: &Snapshot) {
+    heading(
+        ui,
+        t!("Grupos nos últimos 7 dias", "Groups in the last 7 days"),
+    );
+    let sum = |hours: &[(String, u64)], members: &[String]| -> u64 {
+        let of_group = hours.iter().filter(|(name, _)| members.contains(name));
+        of_group.map(|(_, seconds)| seconds).sum()
+    };
+    let groups = s.config.grupos.iter().filter(|g| !g.materias.is_empty());
+    let mut rows: Vec<_> = groups
+        .map(|g| {
+            let week = sum(&s.week_subjects, &g.materias);
+            (&g.nome, week, sum(&s.mastery, &g.materias))
+        })
+        .collect();
+    rows.sort_by_key(|(_, week, _)| std::cmp::Reverse(*week));
+    let max = rows.first().map_or(1, |(_, week, _)| *week).max(1);
+    for (name, week, total) in rows {
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let hours = tf!(
+                    "{} ({} no total)",
+                    "{} ({} in total)",
+                    format_duration(week),
+                    format_duration(total)
+                );
+                ui.label(RichText::new(hours).color(pal().muted));
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.add(egui::Label::new(name).truncate());
+                });
+            });
+        });
+        bar(ui, week as f32 / max as f32);
+    }
+}
+
 impl eframe::App for Window {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.ui(ctx);
@@ -1001,6 +1099,26 @@ impl eframe::App for Window {
 }
 
 // --- Peças visuais ---
+
+/// As matérias de uma lista de escolha, separadas por grupo.
+fn subject_choices(ui: &mut Ui, config: &Config, current: &str) -> Option<String> {
+    let mut chosen = None;
+    for (i, (group, subjects)) in config.subjects_by_group().into_iter().enumerate() {
+        if group.is_some() || i > 0 {
+            if i > 0 {
+                ui.add_space(4.0);
+            }
+            let name = group.unwrap_or(t!("Sem grupo", "No group"));
+            ui.add(egui::Label::new(RichText::new(name).size(13.0).color(pal().muted)).truncate());
+        }
+        for subject in subjects {
+            if ui.selectable_label(subject == current, subject).clicked() {
+                chosen = Some(subject.clone());
+            }
+        }
+    }
+    chosen
+}
 
 fn card<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
     Frame::new()
@@ -1012,6 +1130,28 @@ fn card<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
             content(ui)
         })
         .inner
+}
+
+/// Campo de texto com um botão "Adicionar". Devolve o que foi adicionado.
+fn add_field(ui: &mut Ui, text: &mut String, hint: &str) -> Option<String> {
+    ui.horizontal(|ui| {
+        let input = TextEdit::singleline(text)
+            .hint_text(RichText::new(hint).color(pal().muted))
+            .margin(Margin::symmetric(10, 7))
+            .desired_width(ui.available_width() - 120.0);
+        let input = ui.add(input);
+        let enter = input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+        let ready = !text.trim().is_empty();
+        let button = Button::new(t!("Adicionar", "Add"))
+            .corner_radius(BUTTON_RADIUS)
+            .min_size(vec2(90.0, 32.0));
+        let added = (ui.add_enabled(ready, button).clicked() || enter) && ready;
+        added.then(|| {
+            input.request_focus();
+            std::mem::take(text)
+        })
+    })
+    .inner
 }
 
 /// Horas e período da meta de uma matéria. Devolve a meta se ela mudou.
@@ -1437,35 +1577,17 @@ fn bold(size: f32) -> FontId {
     }
 }
 
-/// Lê a fonte padrão do sistema com o fontconfig.
-fn system_font(pattern: &str) -> Option<FontData> {
-    let out = Command::new("fc-match")
-        .args(["-f", "%{index}\n%{file}", pattern])
-        .output()
-        .ok()?;
-    let text = String::from_utf8(out.stdout).ok()?;
-    let (index, file) = text.split_once('\n')?;
-    let is_font = [".ttf", ".otf", ".ttc"].iter().any(|e| file.ends_with(e));
-    let mut data = FontData::from_owned(std::fs::read(file).ok().filter(|_| is_font)?);
-    // Os bits altos indicam instâncias de fontes variáveis.
-    data.index = index.parse::<u32>().ok()? & 0xffff;
-    Some(data)
-}
-
 fn apply_style(ctx: &Context, theme: &Theme) {
     PALETTE.set(Palette::new(theme));
-    // No fontconfig, "-" e ":" separam campos e precisam de escape.
-    let family = theme.font.as_deref().unwrap_or("sans-serif");
-    let family = family.replace('-', "\\-").replace(':', "\\:");
     let mut fonts = FontDefinitions::default();
     let fallback = fonts.families[&FontFamily::Proportional].clone();
-    if let (Some(regular), Some(heavy)) =
-        (system_font(&family), system_font(&format!("{family}:bold")))
-    {
-        for (name, data, family) in [
+    if let Some([regular, heavy]) = system::fonts(theme.font.as_deref()) {
+        for (name, (bytes, index), family) in [
             ("regular", regular, FontFamily::Proportional),
             (BOLD, heavy, FontFamily::Name(BOLD.into())),
         ] {
+            let mut data = FontData::from_owned(bytes);
+            data.index = index;
             fonts.font_data.insert(name.into(), Arc::new(data));
             let mut list = vec![name.to_owned()];
             list.extend(fallback.clone());
@@ -1637,7 +1759,7 @@ mod tests {
         let (mut h, sent, _tx) = window(Tab::Settings);
         h.state_mut().new_subject = "Química".into();
         h.run();
-        h.get_by_label("Adicionar").click();
+        h.get_all_by_label("Adicionar").next().unwrap().click();
         h.run();
         h.get_all_by_label("Remover").next().unwrap().click();
         h.run();
@@ -1902,6 +2024,41 @@ mod tests {
             }
             assert!(seen > 5, "{tab:?} sem textos");
         }
+    }
+
+    #[test]
+    fn grupos_reunem_materias() {
+        let (mut h, sent, tx) = window(Tab::Settings);
+        h.state_mut().new_group = "Música".into();
+        h.run();
+        let add = h.get_all_by_label("Adicionar").last().unwrap();
+        add.scroll_to_me();
+        h.run();
+        h.get_all_by_label("Adicionar").last().unwrap().click();
+        h.run();
+        assert_eq!(*sent.borrow(), [Request::AddGroup("Música".into())]);
+        let mut changed = snapshot();
+        changed.config.add_group("Música");
+        changed.config.set_group("Leitura", Some("Música"));
+        tx.send(changed).unwrap();
+        h.run();
+        sent.borrow_mut().clear();
+        for name in ["Projeto", "Leitura", "Remover grupo"] {
+            h.get_all_by_label(name).last().unwrap().scroll_to_me();
+            h.run();
+            h.get_all_by_label(name).last().unwrap().click();
+            h.run();
+        }
+        let expected = [
+            Request::SetGroup("Projeto".into(), Some("Música".into())),
+            Request::SetGroup("Leitura".into(), None),
+            Request::RemoveGroup("Música".into()),
+        ];
+        assert_eq!(*sent.borrow(), expected);
+        h.state_mut().tab = Tab::Stats;
+        h.run();
+        h.get_by_label("Grupos nos últimos 7 dias");
+        h.get_by_label("50min (0min no total)");
     }
 
     #[test]

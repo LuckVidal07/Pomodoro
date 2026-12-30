@@ -2,13 +2,16 @@
 //! mostra: uma mensagem JSON por linha em um socket Unix do próprio usuário.
 
 use std::io::{self, BufRead, BufReader, Write};
-use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use std::{fs, thread};
+
+#[cfg(windows)]
+use uds_windows::{UnixListener, UnixStream};
 
 use serde::{Deserialize, Serialize};
 
@@ -84,6 +87,11 @@ pub enum Request {
     AddSubject(String),
     RemoveSubject(String),
     /// Zero horas remove a meta.
+    AddGroup(String),
+    /// As matérias do grupo continuam na lista.
+    RemoveGroup(String),
+    /// (matéria, grupo)
+    SetGroup(String, Option<String>),
     SetGoal(Goal),
     AddSlot(Slot),
     RemoveSlot(Slot),
@@ -195,7 +203,9 @@ impl Windows {
             _ => {}
         }
         let listener = UnixListener::bind(&path)?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+        // No Windows, a pasta do usuário já é fechada aos outros.
+        #[cfg(unix)]
+        fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
         let windows = Self::default();
         let accepted = windows.clone();
         thread::spawn(move || {
@@ -306,6 +316,7 @@ pub struct Connection {
 
 impl Connection {
     pub fn open() -> io::Result<Self> {
+        system::share_focus();
         let writer = UnixStream::connect(socket_path())?;
         Ok(Self {
             reader: BufReader::new(writer.try_clone()?),
@@ -323,6 +334,8 @@ impl Connection {
     pub fn sender(&self) -> io::Result<impl Fn(Request) + 'static> {
         let stream = self.writer.try_clone()?;
         Ok(move |request| {
+            // O pedido pode abrir um diálogo, que deve vir na frente.
+            system::share_focus();
             // Se o app caiu, a leitura termina e a janela fecha sozinha.
             let _ = write_line(&stream, &request);
         })

@@ -114,6 +114,13 @@ impl Timer {
         self.running_since = None;
     }
 
+    /// Tira da etapa um tempo que não deve contar, como o do PC suspenso.
+    pub fn discount(&mut self, time: Duration) {
+        if let Some(since) = &mut self.running_since {
+            *since += time;
+        }
+    }
+
     pub fn toggle(&mut self, now: Instant) {
         if self.is_running() {
             self.pause(now);

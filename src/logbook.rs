@@ -6,7 +6,6 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
@@ -121,7 +120,11 @@ fn append(path: &Path, lines: &str, max: u64) -> io::Result<()> {
         fs::rename(path, path.with_extension("antigo.log"))?;
     }
     let mut options = OpenOptions::new();
-    let mut file = options.create(true).append(true).mode(0o600).open(path)?;
+    options.create(true).append(true);
+    // No Windows, a pasta do usuário já é fechada aos outros.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(path)?;
     file.write_all(lines.as_bytes())
 }
 

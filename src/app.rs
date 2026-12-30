@@ -7,8 +7,6 @@ use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant, SystemTime};
 
 use chrono::{Datelike, Days, Local, NaiveDate, NaiveDateTime, Timelike};
-use ksni::menu::{CheckmarkItem, RadioGroup, RadioItem, StandardItem, Submenu};
-use ksni::{Icon, MenuItem, ToolTip, Tray};
 
 use crate::achievements;
 use crate::agenda::{self, Planned, Slot, weekday_name};
@@ -23,10 +21,17 @@ use crate::streak::{Streak, monday_of};
 use crate::system;
 use crate::theme::Watcher;
 use crate::timer::{Phase, Timer};
+use crate::tray::{
+    CheckmarkItem, Icon, MenuItem, RadioGroup, RadioItem, StandardItem, Submenu, ToolTip, Tray,
+    escape_label,
+};
 
 /// Foco interrompido antes disso não entra no histórico.
 const MIN_PARTIAL: Duration = Duration::from_secs(60);
 const EXTRA: Duration = Duration::from_secs(5 * 60);
+
+/// O laço principal chama `tick` a cada segundo: mais que isso é PC suspenso.
+const SLEEP_GAP: Duration = Duration::from_secs(20);
 
 const REMINDER_HOUR: u32 = 20;
 
@@ -74,6 +79,8 @@ pub struct App {
     /// Dia do último lembrete, para avisar uma vez só.
     reminded: Option<NaiveDate>,
     theme: Watcher,
+    /// Última chamada de `tick`.
+    ticked: Instant,
     /// Até quando os horários do cronograma já foram verificados.
     agenda_checked: NaiveDateTime,
     /// Último ícone desenhado, reaproveitado enquanto nada muda.
@@ -93,7 +100,8 @@ impl App {
             stage: 0,
             tx,
             reminded: None,
-            theme: Watcher::new(),
+            theme: Watcher::new(true),
+            ticked: Instant::now(),
             agenda_checked: Local::now().naive_local(),
             drawn: RefCell::new(None),
         };
@@ -108,6 +116,12 @@ impl App {
     /// Chamado pelo laço principal cerca de uma vez por segundo.
     pub fn tick(&mut self) {
         let now = Instant::now();
+        // No Linux o relógio já para com o PC suspenso; no Windows, não. Um
+        // salto grande entre duas chamadas é o tempo em que ele dormiu.
+        let gap = now.duration_since(std::mem::replace(&mut self.ticked, now));
+        if cfg!(windows) && gap > SLEEP_GAP {
+            self.timer.discount(gap);
+        }
         self.theme.refresh();
         if self.timer.is_finished(now) {
             self.finish_phase(now);
@@ -244,6 +258,18 @@ impl App {
             }
             Request::AddSubject(name) => self.add_subject(&name),
             Request::RemoveSubject(name) => self.remove_subject(&name),
+            Request::AddGroup(name) => {
+                self.config.add_group(&name);
+                self.save_config();
+            }
+            Request::RemoveGroup(name) => {
+                self.config.grupos.retain(|g| g.nome != name);
+                self.save_config();
+            }
+            Request::SetGroup(subject, group) => {
+                self.config.set_group(&subject, group.as_deref());
+                self.save_config();
+            }
             Request::SetGoal(goal) => self.set_goal(goal),
             Request::AddSlot(slot) => self.add_slot(slot),
             Request::RemoveSlot(slot) => {
@@ -478,9 +504,10 @@ impl App {
                 backup.materias,
                 backup.metas,
                 backup.cronograma,
+                backup.grupos,
             ))
         });
-        let (records, subjects, goals, slots) = match result {
+        let (records, subjects, goals, slots, groups) = match result {
             Ok(imported) => imported,
             Err(e) => {
                 system::notify_error(
@@ -518,8 +545,19 @@ impl App {
         }
         let new_slots = current.len() - before;
         agenda::sort(current);
-        let new_settings = new_subjects + new_goals + new_slots;
-        if new_settings > 0 {
+        // Só entram em grupos as matérias que aqui ainda não têm um.
+        let (before, old_groups) = (self.config.grupos.len(), self.config.grupos.clone());
+        for group in groups {
+            self.config.add_group(&group.nome);
+            for subject in &group.materias {
+                if self.config.group_of(subject).is_none() {
+                    self.config.set_group(subject, Some(&group.nome));
+                }
+            }
+        }
+        let new_groups = self.config.grupos.len() - before;
+        let new_settings = new_subjects + new_goals + new_slots + new_groups;
+        if new_settings > 0 || self.config.grupos != old_groups {
             self.save_config();
         }
         let body = if records.is_empty() && new_settings == 0 {
@@ -530,8 +568,8 @@ impl App {
             .into()
         } else {
             tf!(
-                "{} de estudo em {}, {}, {} e {}.",
-                "{} of study in {}, {}, {} and {}.",
+                "{} de estudo em {}, {}, {}, {} e {}.",
+                "{} of study in {}, {}, {}, {} and {}.",
                 format_duration(records.iter().map(|r| r.seconds).sum()),
                 count(
                     records.len() as u64,
@@ -542,6 +580,11 @@ impl App {
                     new_subjects as u64,
                     t!("matéria nova", "new subject"),
                     t!("matérias novas", "new subjects")
+                ),
+                count(
+                    new_groups as u64,
+                    t!("grupo novo", "new group"),
+                    t!("grupos novos", "new groups")
                 ),
                 count(
                     new_goals as u64,
@@ -728,6 +771,7 @@ impl App {
         }
         self.config.materias.retain(|s| s != name);
         self.config.metas.retain(|g| g.materia != name);
+        self.config.set_group(name, None);
         self.config.cronograma.retain(|s| s.materia != name);
         self.save_config();
     }
@@ -896,7 +940,7 @@ impl App {
             self.agenda_items()
         } else {
             let label = tf!("Matéria: {}", "Subject: {}", self.config.materia_atual);
-            (label, vec![self.subject_options()])
+            (label, self.subject_options())
         };
         submenu.extend([
             MenuItem::Separator,
@@ -971,28 +1015,48 @@ impl App {
         (label, items)
     }
 
-    fn subject_options(&self) -> MenuItem<Self> {
-        let subjects = &self.config.materias;
-        RadioGroup {
-            selected: subjects
-                .iter()
-                .position(|s| *s == self.config.materia_atual)
-                .unwrap_or(0),
-            select: Box::new(|app: &mut Self, i, _| {
-                if let Some(name) = app.config.materias.get(i).cloned() {
-                    app.choose_subject(name);
-                    app.send(Cmd::Refresh);
+    /// As matérias, com um submenu para cada grupo.
+    fn subject_options(&self) -> Vec<MenuItem<Self>> {
+        let current = &self.config.materia_atual;
+        let sections = self.config.subjects_by_group().into_iter();
+        sections
+            .map(|(group, subjects)| {
+                let selected = subjects.iter().position(|s| *s == current);
+                let names: Vec<String> = subjects.into_iter().cloned().collect();
+                let options = names
+                    .iter()
+                    .map(|s| match self.goal_of(s) {
+                        Some(goal) => radio(&format!("{s} ({})", goal.missing_text())),
+                        None => radio(s),
+                    })
+                    .collect();
+                let radios = RadioGroup {
+                    // Fora da lista: nenhuma marcada neste grupo.
+                    selected: selected.unwrap_or(usize::MAX),
+                    select: Box::new(move |app: &mut Self, i, _| {
+                        if let Some(name) = names.get(i) {
+                            app.choose_subject(name.clone());
+                            app.send(Cmd::Refresh);
+                        }
+                    }),
+                    options,
+                };
+                let Some(group) = group else {
+                    return radios.into();
+                };
+                let label = match selected {
+                    Some(_) => format!("{group}: {current}"),
+                    None => group.into(),
+                };
+                Submenu {
+                    label: escape_label(&label),
+                    icon_name: "folder".into(),
+                    submenu: vec![radios.into()],
+                    ..Default::default()
                 }
-            }),
-            options: subjects
-                .iter()
-                .map(|s| match self.goal_of(s) {
-                    Some(goal) => radio(&format!("{s} ({})", goal.missing_text())),
-                    None => radio(s),
-                })
-                .collect(),
-        }
-        .into()
+                .into()
+            })
+            .collect()
     }
 
     /// Linha da agenda na dica do ícone. Vazia no modo livre.
@@ -1342,11 +1406,6 @@ fn radio(label: &str) -> RadioItem {
         label: escape_label(label),
         ..Default::default()
     }
-}
-
-/// Em menus D-Bus, "_" marca a tecla de atalho e "__" é o caractere em si.
-fn escape_label(text: &str) -> String {
-    text.replace('_', "__")
 }
 
 fn escape_markup(text: &str) -> String {

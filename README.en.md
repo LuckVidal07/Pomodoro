@@ -3,15 +3,29 @@
 [Português](README.md)
 
 A Pomodoro timer written in Rust, with its own window and a system tray icon. It
-tracks how long you study each subject. Works on KDE Plasma and other panels that
-support StatusNotifierItem (GNOME needs the AppIndicator extension).
+tracks how long you study each subject. Works on Windows and Linux: KDE Plasma and
+other panels that support StatusNotifierItem (GNOME needs the AppIndicator
+extension).
 
 ## Install
 
-    ./instalar.sh
+Download from [Releases](https://github.com/LuckVidal07/Pomodoro/releases/latest):
 
-Requires [Rust](https://rustup.rs) 1.89 or newer. Installs to `~/.local/bin`,
-without sudo, and adds an entry to the application menu.
+| System | File | How to install |
+| --- | --- | --- |
+| Windows 10 and 11 | `-windows-x64-instalador.exe` | Open the file |
+| Windows, portable | `-windows-x64.zip` | Extract and open `pomodoro.exe` |
+| Debian, Ubuntu, Mint | `.deb` | `sudo apt install ./pomodoro_*.deb` |
+| Fedora, openSUSE | `.rpm` | `sudo dnf install ./pomodoro-*.rpm` |
+| Arch, CachyOS, Manjaro | `.pkg.tar.zst` | `sudo pacman -U pomodoro-*.pkg.tar.zst` |
+| Other Linux | `-linux-x64.tar.gz` | Extract and run `./pomodoro` |
+
+The Windows installer is not signed, so SmartScreen may say the app is not
+recognized: **More info > Run anyway**. To check a file, compare it with
+`SHA256SUMS.txt`.
+
+To build on Linux with [Rust](https://rustup.rs) 1.89 or newer, run
+`./instalar.sh`: it installs to `~/.local/bin`, without sudo.
 
 ## Language
 
@@ -32,7 +46,7 @@ not stop the timer: it keeps running in the tray.
 | Right click | Opens the menu |
 | Hover | Time, subject and total for the day |
 
-Colors follow the KDE color scheme, light or dark.
+Colors follow the KDE or Windows color scheme, light or dark.
 
 `pomodoro --summary` prints your statistics in the terminal.
 
@@ -40,12 +54,14 @@ Colors follow the KDE color scheme, light or dark.
 
 - **Hours per subject**: set a weekly or total goal in Settings and see how much
   time is left.
+- **Groups**: gather subjects under a name, like "Music", to find them faster and
+  see their hours added up.
 - **Schedule**: plan your week and get a reminder at each time slot. In **Follow
   schedule** mode, the subject changes by itself.
 - **Streak**: each day with at least 1 minute of focus counts. Every 7 days in a
   row earn a freeze (up to 2), used automatically on a day without study.
 - **Achievements**: a mastery level for each subject, plus streak and time medals.
-- **Backup**: exports study time, subjects, goals and schedule to a `.json` file.
+- **Backup**: exports study time, subjects, goals, groups and schedule to a `.json` file.
   Importing adds to your current data and never duplicates it.
 
 Only focus time counts. An interrupted focus is saved from 1 minute on, but does
@@ -57,12 +73,16 @@ not count as a complete pomodoro.
 - `~/.local/share/pomodoro/historico.csv`: history, opens in spreadsheets.
 - `~/.local/state/pomodoro/registro.log`: error log, without subject names.
 
+On Windows, the first two are in `%APPDATA%\pomodoro`, and the error log is in
+`%LOCALAPPDATA%\pomodoro`.
+
 The names inside these files are in Portuguese in both languages, so a backup
 works in either one.
 
 ## Uninstall
 
-Quit the app and delete:
+Use your package manager or, on Windows, **Settings > Apps**. Your data is kept.
+If you installed with `./instalar.sh`, quit the app and delete:
 
 - `~/.local/bin/pomodoro`
 - `~/.local/share/applications/pomodoro.desktop`

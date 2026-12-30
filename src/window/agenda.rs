@@ -5,7 +5,7 @@ use eframe::egui::{
     Align, Button, ComboBox, DragValue, Label, Layout, RichText, ScrollArea, Ui, vec2,
 };
 
-use super::{BUTTON_RADIUS, Window, bold, card, hand, heading, pal};
+use super::{BUTTON_RADIUS, Window, bold, card, hand, heading, pal, subject_choices};
 use crate::agenda::{Planned, Slot, current, format_time, parse_time, plan, weekday_name};
 use crate::history::format_duration;
 use crate::ipc::{Request, Tab};
@@ -200,10 +200,8 @@ impl Window {
             .truncate()
             .selected_text(&subject)
             .show_ui(ui, |ui| {
-                for name in &config.materias {
-                    if ui.selectable_label(*name == subject, name).clicked() {
-                        draft.subject = Some(name.clone());
-                    }
+                if let Some(name) = subject_choices(ui, config, &subject) {
+                    draft.subject = Some(name);
                 }
             });
         if let Some(chosen) = &draft.subject {

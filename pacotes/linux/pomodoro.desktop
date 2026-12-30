@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Pomodoro
+Comment=Focus timer that tracks study time by subject
+Comment[pt]=Timer de foco com registro de estudo por matéria
+Exec=pomodoro
+Icon=pomodoro-chama
+Categories=Education;Utility;

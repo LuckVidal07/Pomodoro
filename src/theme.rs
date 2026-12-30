@@ -1,12 +1,9 @@
-//! Cores do esquema ativo no KDE, lidas do `kdeglobals`. Fora do KDE, ou se
-//! faltar alguma cor, valem as do WhiteSur escuro.
+//! Cores do sistema: no Linux, as do esquema ativo no KDE; no Windows, o modo
+//! claro ou escuro e a cor de destaque. O que faltar vem do WhiteSur escuro.
 
-use std::collections::HashMap;
-use std::fs;
-use std::path::PathBuf;
-use std::time::{Instant, SystemTime};
+use std::time::Instant;
 
-use crate::system::xdg_dir;
+use crate::system::ThemeSource;
 use crate::timer::Phase;
 
 pub type Rgb = [u8; 3];
@@ -39,8 +36,10 @@ impl Default for Theme {
 }
 
 impl Theme {
-    fn parse(text: &str) -> Self {
-        let mut values = HashMap::new();
+    /// Lê o `kdeglobals`.
+    #[cfg(any(unix, test))]
+    pub fn parse(text: &str) -> Self {
+        let mut values = std::collections::HashMap::new();
         let mut group = "";
         for line in text.lines().map(str::trim) {
             if line.starts_with('[') {
@@ -88,6 +87,7 @@ impl Theme {
     }
 }
 
+#[cfg(any(unix, test))]
 fn parse_rgb(value: &str) -> Option<Rgb> {
     let mut parts = value.split(',').map(|p| p.trim().parse().ok());
     Some([parts.next()??, parts.next()??, parts.next()??])
@@ -107,17 +107,16 @@ pub fn mix(a: Rgb, b: Rgb, amount: f32) -> Rgb {
 
 /// Tema atual, relido quando o usuário troca as cores no KDE.
 pub struct Watcher {
-    path: PathBuf,
-    modified: Option<SystemTime>,
+    source: ThemeSource,
     checked: Instant,
     theme: Theme,
 }
 
 impl Watcher {
-    pub fn new() -> Self {
+    /// Com `panel`, as cores são as do painel, que podem diferir das janelas.
+    pub fn new(panel: bool) -> Self {
         let mut watcher = Self {
-            path: xdg_dir("XDG_CONFIG_HOME", ".config").join("kdeglobals"),
-            modified: None,
+            source: ThemeSource::new(panel),
             checked: Instant::now(),
             theme: Theme::default(),
         };
@@ -139,15 +138,13 @@ impl Watcher {
     }
 
     fn reload(&mut self) -> bool {
-        let modified = fs::metadata(&self.path).and_then(|m| m.modified()).ok();
-        if modified == self.modified {
-            return false;
+        match self.source.read() {
+            Some(theme) if theme != self.theme => {
+                self.theme = theme;
+                true
+            }
+            _ => false,
         }
-        self.modified = modified;
-        let theme = Theme::parse(&fs::read_to_string(&self.path).unwrap_or_default());
-        let changed = theme != self.theme;
-        self.theme = theme;
-        changed
     }
 }
 

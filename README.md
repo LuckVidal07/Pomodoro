@@ -3,15 +3,29 @@
 [English](README.en.md)
 
 Pomodoro em Rust com janela própria e ícone na bandeja do sistema. Registra
-quanto você estudou de cada matéria. Funciona no KDE Plasma e em outros painéis
-com suporte a StatusNotifierItem (no GNOME, exige a extensão AppIndicator).
+quanto você estudou de cada matéria. Funciona no Windows e no Linux: no KDE
+Plasma e em outros painéis com suporte a StatusNotifierItem (no GNOME, exige a
+extensão AppIndicator).
 
 ## Instalar
 
-    ./instalar.sh
+Baixe na página de [Releases](https://github.com/LuckVidal07/Pomodoro/releases/latest):
 
-Precisa do [Rust](https://rustup.rs) 1.89 ou mais novo. Instala em
-`~/.local/bin`, sem sudo, e cria o atalho no menu de aplicativos.
+| Sistema | Arquivo | Como instalar |
+| --- | --- | --- |
+| Windows 10 e 11 | `-windows-x64-instalador.exe` | Abra o arquivo |
+| Windows, sem instalar | `-windows-x64.zip` | Extraia e abra `pomodoro.exe` |
+| Debian, Ubuntu, Mint | `.deb` | `sudo apt install ./pomodoro_*.deb` |
+| Fedora, openSUSE | `.rpm` | `sudo dnf install ./pomodoro-*.rpm` |
+| Arch, CachyOS, Manjaro | `.pkg.tar.zst` | `sudo pacman -U pomodoro-*.pkg.tar.zst` |
+| Outros Linux | `-linux-x64.tar.gz` | Extraia e rode `./pomodoro` |
+
+O instalador do Windows não tem assinatura paga, então o SmartScreen pode avisar
+que o app não é conhecido: **Mais informações > Executar assim mesmo**. Para
+conferir o arquivo, compare com `SHA256SUMS.txt`.
+
+Para compilar no Linux, com o [Rust](https://rustup.rs) 1.89 ou mais novo, rode
+`./instalar.sh`: ele instala em `~/.local/bin`, sem sudo.
 
 ## Idioma
 
@@ -49,6 +63,13 @@ tempo passa. Para desligar: **Ajustes > Fogo no anel durante o foco**.
 Em **Ajustes > Matérias**, defina quantas horas estudar de cada uma, por semana
 (recomeça na segunda-feira) ou no total (conta todo o histórico). O tempo que
 falta aparece no Timer, no Progresso, no menu da bandeja e nas notificações.
+
+## Grupos
+
+Em **Ajustes > Grupos**, crie grupos como "Música" ou "Engenharia elétrica" e
+clique nas matérias que fazem parte de cada um. Cada matéria fica em um grupo só.
+Eles organizam a escolha de matéria no Timer, na Agenda e na bandeja, e o
+Progresso mostra as horas somadas. Remover um grupo não remove as matérias.
 
 ## Registro de erros
 
@@ -98,7 +119,7 @@ estudo. Se a ofensiva zerou, aparece apagada.
 ## Backup
 
 Em **Ajustes > Backup**, "Exportar" guarda o tempo estudado, as matérias, as
-metas e a agenda em um arquivo `.json`, e "Importar" soma esse arquivo aos dados atuais. Importar duas
+metas, os grupos e a agenda em um arquivo `.json`, e "Importar" soma esse arquivo aos dados atuais. Importar duas
 vezes não duplica nada. Durações, meta e outros ajustes não vão no arquivo, e o
 foco em andamento só entra depois de terminar.
 
@@ -116,7 +137,13 @@ foco em andamento só entra depois de terminar.
   Mudanças valem assim que você salva.
 - `~/.local/share/pomodoro/historico.csv`: histórico, abre em planilhas.
 
+No Windows, os dois primeiros ficam em `%APPDATA%\pomodoro`, e o registro de
+erros, em `%LOCALAPPDATA%\pomodoro`.
+
 ## Desinstalar
+
+Use o gerenciador de pacotes ou, no Windows, **Configurações > Aplicativos**. Seus
+dados são mantidos. Se instalou com `./instalar.sh`:
 
 Saia do app e apague:
 
