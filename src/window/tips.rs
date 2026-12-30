@@ -10,7 +10,7 @@ use crate::tips::{SECTIONS, daily, personal};
 
 impl Window {
     pub(super) fn tips_tab(&mut self, ui: &mut Ui) {
-        ScrollArea::vertical().show(ui, |ui| {
+        ScrollArea::vertical().id_salt("tips_tab").show(ui, |ui| {
             card(ui, |ui| self.daily_tip(ui));
             let tips = personal(&self.state);
             if !tips.is_empty() {

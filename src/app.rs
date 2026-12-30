@@ -298,8 +298,7 @@ impl App {
                 self.save_config();
             }
             Request::UseMonthly(monthly) => {
-                self.config.agenda_mensal = monthly;
-                self.save_config();
+                self.use_monthly(monthly);
             }
             Request::SetConfig(config) => self.set_options(*config),
             Request::SetAutostart(on) => set_autostart(on),
@@ -719,12 +718,18 @@ impl App {
     /// Escolha do usuário, que vale mais do que a agenda.
     fn choose_subject(&mut self, name: String) {
         self.set_follow(false);
+        // De outro grupo, o Timer a esconderia atrás do filtro.
+        self.config.show(&name);
         self.select_subject(name);
+        self.save_config();
     }
 
     fn set_follow(&mut self, on: bool) {
         if on != self.config.seguir_agenda {
             self.config.seguir_agenda = on;
+            if !on {
+                self.config.show(&self.config.materia_atual.clone());
+            }
             self.save_config();
             self.follow_agenda();
         }
@@ -798,22 +803,28 @@ impl App {
         if !self.config.materias.contains(&name) {
             self.config.materias.push(name.clone());
             self.config.conquistas_removidas.retain(|s| *s != name);
+            // Com um filtro ligado, a nova entra no grupo e continua à vista.
+            let group = Some(self.config.filtro_grupo.clone());
+            self.config.set_group(&name, group.as_deref());
             self.save_config();
         }
         if !self.config.seguir_agenda {
-            self.select_subject(name);
+            self.choose_subject(name);
         }
     }
 
     /// A lista nunca fica vazia, e o histórico da matéria é mantido.
     fn remove_subject(&mut self, name: &str) {
-        let mut others = self.config.materias.iter().filter(|s| *s != name);
-        let Some(next) = others.next().cloned() else {
+        let others = self.config.materias.iter().filter(|s| *s != name);
+        // De preferência uma do grupo que está no filtro.
+        let next = others.min_by_key(|s| !self.config.in_filter(s));
+        let Some(next) = next.cloned() else {
             return;
         };
         if self.config.materia_atual == name {
             self.credit_partial(Instant::now());
             self.config.materia_atual = next;
+            self.config.show(&self.config.materia_atual.clone());
         }
         self.config.materias.retain(|s| s != name);
         self.config.metas.retain(|g| g.materia != name);
@@ -823,6 +834,12 @@ impl App {
         self.config.cronograma.retain(|s| s.materia != name);
         self.config.cronograma_mensal.retain(|s| s.materia != name);
         self.save_config();
+    }
+
+    fn use_monthly(&mut self, monthly: bool) {
+        self.config.agenda_mensal = monthly;
+        self.save_config();
+        self.follow_agenda();
     }
 
     fn add_slots(&mut self, slots: Vec<Slot>) {
@@ -992,14 +1009,33 @@ impl App {
         };
         submenu.extend([
             MenuItem::Separator,
-            check(
-                t!("Seguir a agenda", "Follow the schedule"),
-                following,
-                |app| {
-                    app.toggle_follow();
+            RadioGroup {
+                selected: usize::from(following),
+                select: Box::new(|app: &mut Self, i, _| {
+                    if (i == 1) != app.config.seguir_agenda {
+                        app.toggle_follow();
+                        app.send(Cmd::Refresh);
+                    }
+                }),
+                options: vec![
+                    radio(t!("Matéria livre", "Free choice")),
+                    radio(t!("Seguir agenda", "Follow schedule")),
+                ],
+            }
+            .into(),
+            MenuItem::Separator,
+            RadioGroup {
+                selected: usize::from(self.config.agenda_mensal),
+                select: Box::new(|app: &mut Self, i, _| {
+                    app.use_monthly(i == 1);
                     app.send(Cmd::Refresh);
-                },
-            ),
+                }),
+                options: vec![
+                    radio(t!("Agenda semanal", "Weekly schedule")),
+                    radio(t!("Agenda mensal", "Monthly schedule")),
+                ],
+            }
+            .into(),
             item(
                 t!("Abrir a agenda…", "Open the schedule…"),
                 "view-calendar",
@@ -1022,6 +1058,40 @@ impl App {
             } else {
                 "applications-education".into()
             },
+            submenu,
+            ..Default::default()
+        }
+        .into()
+    }
+
+    /// Os itens da matéria atual, para marcar sem abrir a janela.
+    fn checklist_menu(&self) -> MenuItem<Self> {
+        let subject = &self.config.materia_atual;
+        let items = self.config.checklist_of(subject);
+        let mut submenu: Vec<_> = items
+            .iter()
+            .map(|item| {
+                let (subject, text) = (subject.clone(), item.texto.clone());
+                let done = item.feito;
+                check(&shorten(&item.texto, 60), done, move |app| {
+                    app.config.check_item(&subject, &text, !done);
+                    app.save_config();
+                })
+            })
+            .collect();
+        if !submenu.is_empty() {
+            submenu.push(MenuItem::Separator);
+        }
+        submenu.push(item(
+            t!("Editar no Timer…", "Edit in the Timer…"),
+            "document-edit",
+            |app| {
+                app.send(Cmd::OpenWindow(Tab::Timer));
+            },
+        ));
+        Submenu {
+            label: self.config.checklist_title(subject),
+            icon_name: "view-task".into(),
             submenu,
             ..Default::default()
         }
@@ -1202,12 +1272,40 @@ impl App {
         Submenu {
             label: t!("Opções", "Options").into(),
             icon_name: "configure".into(),
+            // Os mesmos interruptores dos Ajustes, na mesma ordem.
             submenu: vec![
                 check(
                     t!("Som ao terminar", "Sound when finished"),
                     self.config.som,
                     |app| {
                         app.config.som = !app.config.som;
+                        app.save_config();
+                    },
+                ),
+                check(
+                    t!(
+                        "Fogo no anel durante o foco",
+                        "Fire on the ring while focusing"
+                    ),
+                    self.config.efeito_fogo,
+                    |app| {
+                        app.config.efeito_fogo = !app.config.efeito_fogo;
+                        app.save_config();
+                    },
+                ),
+                check(
+                    t!("Lembrar da ofensiva às 20h", "Streak reminder at 20:00"),
+                    self.config.lembrete_ofensiva,
+                    |app| {
+                        app.config.lembrete_ofensiva = !app.config.lembrete_ofensiva;
+                        app.save_config();
+                    },
+                ),
+                check(
+                    t!("Avisar nos horários da agenda", "Notify at scheduled times"),
+                    self.config.aviso_agenda,
+                    |app| {
+                        app.config.aviso_agenda = !app.config.aviso_agenda;
                         app.save_config();
                     },
                 ),
@@ -1252,15 +1350,26 @@ impl App {
                 }
                 .into(),
                 item(
+                    t!("Abrir os Ajustes…", "Open Settings…"),
+                    "configure",
+                    |app| {
+                        app.send(Cmd::OpenWindow(Tab::Settings));
+                    },
+                ),
+                item(
                     t!("Editar configuração", "Edit settings file"),
                     "document-edit",
                     |app| {
                         system::open(&app.config_path);
                     },
                 ),
-                item(t!("Registro de erros", "Error log"), "text-x-log", |_| {
-                    system::open(&logbook::path());
-                }),
+                item(
+                    t!("Abrir registro de erros", "Open error log"),
+                    "text-x-log",
+                    |_| {
+                        system::open(&logbook::path());
+                    },
+                ),
             ],
             ..Default::default()
         }
@@ -1369,6 +1478,7 @@ impl Tray for App {
             }),
             MenuItem::Separator,
             self.subject_menu(),
+            self.checklist_menu(),
             self.rhythm_menu(),
             self.stats_menu(),
             self.options_menu(),

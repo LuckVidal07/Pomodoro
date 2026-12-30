@@ -1,5 +1,14 @@
 ## Novidades
 
+**1.3.1**:
+
+- Agenda: a lista de matérias mostra que rola e abre maior, os dias da semana mostram as
+  horas marcadas, e as matérias sem horário aparecem por grupo.
+- Cada aba guarda a sua rolagem: a Agenda não abre mais no meio da página.
+- As dicas ao passar o mouse não saem mais duplicadas nem cortadas.
+- Bandeja: mesmos nomes e opções da janela, com checklist e agenda semanal ou mensal.
+  Escolher uma matéria nela ajusta o grupo no Timer.
+
 **1.3.0**:
 
 - **Cronograma mensal** na Agenda: um calendário com sessões em datas certas, para
@@ -32,6 +41,15 @@ O instalador do Windows não tem assinatura paga, então o SmartScreen pode avis
 que o app não é conhecido: **Mais informações > Executar assim mesmo**.
 
 ## What's new
+
+**1.3.1**:
+
+- Schedule: the subject list shows a scroll bar and opens taller, weekdays show their
+  planned hours, and subjects with no time slot are listed by group.
+- Each tab keeps its own scroll position.
+- Hover tips are no longer duplicated or cut off.
+- Tray: same names and options as the window, with the checklist and the weekly or
+  monthly schedule. Picking a subject there also switches the group in the Timer.
 
 **1.3.0**:
 

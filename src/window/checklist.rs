@@ -10,19 +10,9 @@ use super::{add_field, hand, pal};
 use crate::config::{Config, MAX_ITEMS};
 use crate::ipc::Request;
 
-/// "Checklist 2/7", ou só o nome se ainda não há itens.
-pub fn title(config: &Config, subject: &str) -> String {
-    let items = config.checklist_of(subject);
-    if items.is_empty() {
-        return "Checklist".into();
-    }
-    let done = items.iter().filter(|i| i.feito).count();
-    format!("Checklist {done}/{}", items.len())
-}
-
 /// Botão que abre os itens por cima da janela, sem sair do Timer.
 pub fn button(ui: &mut Ui, config: &Config, subject: &str, new: &mut String) -> Option<Request> {
-    let text = RichText::new(title(config, subject))
+    let text = RichText::new(config.checklist_title(subject))
         .size(14.0)
         .color(pal().text);
     let button = Button::new(text).frame(false).min_size(vec2(0.0, 20.0));

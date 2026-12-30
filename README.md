@@ -79,7 +79,7 @@ Progresso mostra as horas somadas. Remover um grupo não remove as matérias.
 ## Checklist e ritmo
 
 Clique em **Checklist**, no Timer ou em **Ajustes > Matérias**, para listar o que
-estudar em cada matéria e marcar o que já foi feito.
+estudar em cada matéria e marcar o que já foi feito. O menu da bandeja também marca os itens.
 
 Mudar as durações em **Ajustes > Ritmo** cria o seu ritmo **Personalizado**. O app o
 guarda quando você escolhe um dos modelos, para voltar a ele com um clique.
@@ -115,7 +115,7 @@ e **Seguir agenda**, em que a matéria muda sozinha: vale o horário em curso ou
 fora dele, o primeiro do dia ainda não cumprido. Um foco já começado nunca troca
 de matéria, e escolher uma matéria à mão volta para o modo livre.
 
-O mesmo modo fica no menu da bandeja, em **Matéria > Seguir a agenda**. Com ele
+O mesmo modo fica no menu da bandeja, em **Matéria > Seguir agenda**. Com ele
 ligado, o menu mostra os horários de hoje e a situação de cada um. Sem nada
 marcado, o app avisa e oferece montar a agenda.
 

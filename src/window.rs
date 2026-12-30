@@ -24,7 +24,7 @@ use eframe::egui::{
 
 use crate::agenda::weekday_name;
 use crate::app::count;
-use crate::config::{Config, Goal, MAX_GOAL_HOURS, MAX_NOTE, PRESETS, clean_subject};
+use crate::config::{Config, Goal, MAX_GOAL_HOURS, MAX_NOTE, PRESETS};
 use crate::fire::{self, Fire};
 use crate::history::format_duration;
 use crate::i18n::{self, Language, pick};
@@ -184,6 +184,8 @@ struct Window {
     /// Ajustes em edição, enviados quando o usuário solta o controle.
     draft: Config,
     new_subject: String,
+    /// A última matéria criada nesta janela, para confirmar que entrou.
+    added: Option<String>,
     new_group: String,
     /// Matéria e texto da descrição em edição.
     note: Option<(String, String)>,
@@ -219,6 +221,7 @@ impl Window {
             send,
             tab,
             new_subject: String::new(),
+            added: None,
             new_group: String::new(),
             note: None,
             checklist: None,
@@ -239,6 +242,10 @@ impl Window {
                     // Só troca o rascunho se os ajustes mudaram de fato no app.
                     if state.config != self.state.config {
                         self.draft = state.config.clone();
+                    }
+                    // Trocada pela bandeja: a aba Agenda acompanha.
+                    if state.config.agenda_mensal != self.state.config.agenda_mensal {
+                        self.slot.monthly = state.config.agenda_mensal;
                     }
                     self.state = state;
                     self.received = Instant::now();
@@ -426,7 +433,7 @@ impl Window {
         let mut chosen = None;
         ComboBox::from_id_salt(subject_list_id("materia", config))
             .width(PICKER_WIDTH)
-            .height(320.0)
+            .height(list_height(ui))
             .truncate()
             .selected_text(picked_subject(config, current))
             .show_ui(ui, |ui| {
@@ -471,7 +478,7 @@ impl Window {
             galley.size().x
         };
         let gap = 16.0;
-        let width = measure(checklist::title(config, subject))
+        let width = measure(config.checklist_title(subject))
             + goal.clone().map_or(0.0, |g| measure(g) + gap);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
@@ -510,7 +517,10 @@ impl Window {
         );
         job.wrap.max_rows = rows;
         job.halign = Align::Center;
-        let label = egui::Label::new(job).sense(Sense::click());
+        // A dica com o texto inteiro é a de baixo, não a que o egui já põe.
+        let label = egui::Label::new(job)
+            .show_tooltip_when_elided(false)
+            .sense(Sense::click());
         if hand(ui.add(label)).on_hover_text(note).clicked() {
             if content.is_some() {
                 self.tab = Tab::Agenda;
@@ -670,7 +680,7 @@ impl Window {
 
     fn stats_tab(&mut self, ui: &mut Ui) {
         let s = &self.state;
-        ScrollArea::vertical().show(ui, |ui| {
+        ScrollArea::vertical().id_salt("stats_tab").show(ui, |ui| {
             card(ui, |ui| streak_card(ui, &s.streak, self.mood()));
             ui.add_space(8.0);
             ui.columns(3, |columns| {
@@ -842,7 +852,7 @@ impl Window {
     // --- Ajustes ---
 
     fn settings_tab(&mut self, ui: &mut Ui) {
-        ScrollArea::vertical().show(ui, |ui| {
+        ScrollArea::vertical().id_salt("settings_tab").show(ui, |ui| {
             if !self.state.config_valid {
                 card(ui, |ui| {
                     ui.label(RichText::new(t!("O arquivo de configuração tem um erro", "The settings file has an error")).strong());
@@ -1037,13 +1047,21 @@ impl Window {
         heading(ui, t!("Matérias", "Subjects"));
         if let Some(name) = add_field(ui, &mut self.new_subject, t!("Nova matéria", "New subject"))
         {
-            let subject = clean_subject(&name);
+            self.added = Some(crate::config::clean_subject(&name));
             (self.send)(Request::AddSubject(name));
-            // Com um filtro ligado, a nova entra no grupo e continua à vista.
-            let filter = &self.state.config.filtro_grupo;
-            if !filter.is_empty() {
-                (self.send)(Request::SetGroup(subject, Some(filter.clone())));
-            }
+        }
+        let config = &self.state.config;
+        let added = self.added.as_ref().filter(|s| config.materias.contains(s));
+        if let Some(subject) = added {
+            let text = match config.group_of(subject) {
+                Some(group) => tf!(
+                    "{subject} entrou no grupo {group}.",
+                    "{subject} was added to the group {group}."
+                ),
+                None => tf!("{subject} entrou na lista.", "{subject} was added."),
+            };
+            let text = RichText::new(text).size(13.0).color(pal().phases[1]);
+            ui.add(egui::Label::new(text).truncate());
         }
         let note = t!(
             "Clique em \"definir\" ou arraste para escolher as horas a estudar de cada matéria. Zero remove a meta.",
@@ -1102,7 +1120,7 @@ impl Window {
             let open = self.checklist.as_ref() == Some(subject);
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let text = RichText::new(checklist::title(&self.state.config, subject));
+                    let text = RichText::new(self.state.config.checklist_title(subject));
                     let color = if open { pal().accent } else { pal().muted };
                     let button = Button::new(text.size(13.0).color(color)).frame(false);
                     if hand(ui.add(button)).clicked() {
@@ -1116,7 +1134,10 @@ impl Window {
                             .as_deref()
                             .unwrap_or(t!("Adicionar descrição", "Add description"));
                         let text = RichText::new(text).size(13.0).color(pal().muted);
-                        let label = egui::Label::new(text).truncate().sense(Sense::click());
+                        let label = egui::Label::new(text)
+                            .truncate()
+                            .show_tooltip_when_elided(note.is_none())
+                            .sense(Sense::click());
                         let mut response = hand(ui.add(label));
                         if let Some(note) = note {
                             response = response.on_hover_text(note);
@@ -1258,6 +1279,14 @@ impl eframe::App for Window {
 
 // --- Peças visuais ---
 
+/// Altura para uma lista que abre a partir daqui: o maior espaço livre, acima ou
+/// abaixo, para esconder o mínimo de opções.
+fn list_height(ui: &Ui) -> f32 {
+    let (y, screen) = (ui.cursor().top(), ui.ctx().content_rect());
+    let (above, below) = (y - screen.top(), screen.bottom() - y - 34.0);
+    (above.max(below) - 24.0).clamp(120.0, 500.0)
+}
+
 /// O egui guarda a altura de cada lista. Sem um nome por conteúdo, a de um grupo
 /// pequeno deixaria a do próximo com só duas linhas.
 fn subject_list_id(name: &'static str, config: &Config) -> egui::Id {
@@ -1285,7 +1314,7 @@ fn group_filter(ui: &mut Ui, config: &Config, width: f32) -> Option<String> {
     let mut chosen = None;
     ComboBox::from_id_salt(("filtro de grupo", config.grupos.len()))
         .width(width)
-        .height(320.0)
+        .height(list_height(ui))
         .truncate()
         .selected_text(if current.is_empty() { all } else { current })
         .show_ui(ui, |ui| {
@@ -1849,6 +1878,11 @@ fn apply_style(ctx: &Context, theme: &Theme) {
         style.spacing.button_padding = vec2(12.0, 6.0);
         style.spacing.interact_size.y = 30.0;
         style.spacing.icon_width = 20.0;
+        // Cabe na largura mínima da janela; mais largo, o texto sairia cortado.
+        style.spacing.tooltip_width = 360.0;
+        // A barra fica sempre à vista: sem ela, a lista parece acabar ali.
+        style.spacing.scroll.dormant_handle_opacity = 0.5;
+        style.spacing.scroll.active_handle_opacity = 0.7;
         style.spacing.icon_width_inner = 12.0;
         style.visuals = visuals.clone();
         let v = &mut style.visuals;
@@ -2174,6 +2208,7 @@ mod tests {
         state.config.agenda_mensal = true;
         tx.send(state).unwrap();
         h.run();
+        assert!(h.state().slot.monthly, "a aba acompanha a bandeja");
         h.get_by_label("Agora: 00:00 às 24:00, faltam 24h");
         h.get_by_label("Edital").click();
         h.run();
@@ -2401,18 +2436,13 @@ mod tests {
         h.run();
         assert_eq!(*sent.borrow(), [Request::SelectSubject("Leitura".into())]);
         sent.borrow_mut().clear();
-        // Nos Ajustes, uma matéria nova entra no grupo do filtro.
         h.state_mut().tab = Tab::Settings;
         h.state_mut().new_subject = " Canto ".into();
         h.run();
         assert_eq!(h.get_all_by_label("Adicionar descrição").count(), 1);
         h.get_all_by_label("Adicionar").next().unwrap().click();
         h.run();
-        let group = Some("Música".into());
-        let expected = [
-            Request::AddSubject(" Canto ".into()),
-            Request::SetGroup("Canto".into(), group),
-        ];
+        let expected = [Request::AddSubject(" Canto ".into())];
         assert_eq!(*sent.borrow(), expected);
     }
 
@@ -2517,6 +2547,59 @@ mod tests {
         h.run();
         let remove = Request::RemoveItem(subject, "Capítulo 1".into());
         assert_eq!(*sent.borrow(), [remove]);
+    }
+
+    #[test]
+    fn descricao_cortada_tem_uma_dica_so() {
+        let (mut h, _sent, tx) = window(Tab::Timer);
+        let mut state = snapshot();
+        let note = "Etapa 3 do plano de estudos. ".repeat(12);
+        state.config.set_note("Estudo", &note);
+        tx.send(state).unwrap();
+        h.run();
+        let count = |h: &Harness<Window>| h.query_all_by_label_contains("Etapa 3").count();
+        assert_eq!(count(&h), 1);
+        h.get_by_label_contains("Etapa 3").hover();
+        for _ in 0..60 {
+            h.step();
+        }
+        assert_eq!(count(&h), 2, "o texto e uma dica");
+    }
+
+    #[test]
+    fn cada_aba_tem_a_sua_rolagem() {
+        let (mut h, _sent, _tx) = window(Tab::Settings);
+        h.get_by_label("Abrir registro de erros").scroll_to_me();
+        h.run();
+        h.state_mut().tab = Tab::Agenda;
+        h.run();
+        assert!(h.get_by_label("Semanal").rect().top() > 0.0);
+        assert!(h.get_by_label("Cronograma da semana").rect().top() > 0.0);
+    }
+
+    #[test]
+    fn agenda_lista_as_materias_sem_horario() {
+        let (mut h, sent, tx) = window(Tab::Agenda);
+        let mut state = snapshot();
+        state.config.add_group("Letras");
+        state.config.set_group("Leitura", Some("Letras"));
+        state.config.cronograma = vec![Slot::new(0, 480, 60, "Projeto")];
+        tx.send(state.clone()).unwrap();
+        h.run();
+        h.get_by_label("Letras");
+        h.get_by_label("Sem grupo");
+        assert_eq!(h.query_all_by_label("sem horário").count(), 3);
+        h.get_by_label("Leitura").click();
+        h.run();
+        assert_eq!(h.state().slot.subject.as_deref(), Some("Leitura"));
+        // Com o filtro, só as do grupo e as que já têm horário.
+        state.config.set_filter("Letras");
+        tx.send(state).unwrap();
+        h.run();
+        assert_eq!(h.query_all_by_label("sem horário").count(), 1);
+        h.get_by_label("Projeto").click();
+        h.run();
+        assert_eq!(*sent.borrow(), [Request::FilterGroup(String::new())]);
     }
 
     #[test]

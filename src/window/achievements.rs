@@ -21,30 +21,32 @@ impl Window {
     pub(super) fn achievements_tab(&mut self, ui: &mut Ui) {
         let s = &self.state;
         let total: u64 = s.mastery.iter().map(|(_, seconds)| seconds).sum();
-        ScrollArea::vertical().show(ui, |ui| {
-            card(ui, |ui| self.mastery(ui, total));
-            ui.add_space(8.0);
-            card(ui, |ui| {
-                let best = s.streak.best;
-                medals(
-                    ui,
-                    t!("Medalhas de ofensiva", "Streak medals"),
-                    streak_medals(),
-                    best,
-                    t!("dias", "days"),
-                );
+        ScrollArea::vertical()
+            .id_salt("achievements_tab")
+            .show(ui, |ui| {
+                card(ui, |ui| self.mastery(ui, total));
+                ui.add_space(8.0);
+                card(ui, |ui| {
+                    let best = s.streak.best;
+                    medals(
+                        ui,
+                        t!("Medalhas de ofensiva", "Streak medals"),
+                        streak_medals(),
+                        best,
+                        t!("dias", "days"),
+                    );
+                });
+                ui.add_space(8.0);
+                card(ui, |ui| {
+                    medals(
+                        ui,
+                        t!("Medalhas de tempo", "Time medals"),
+                        &HOUR_MEDALS,
+                        hours(total),
+                        t!("horas", "hours"),
+                    );
+                });
             });
-            ui.add_space(8.0);
-            card(ui, |ui| {
-                medals(
-                    ui,
-                    t!("Medalhas de tempo", "Time medals"),
-                    &HOUR_MEDALS,
-                    hours(total),
-                    t!("horas", "hours"),
-                );
-            });
-        });
     }
 
     fn mastery(&self, ui: &mut Ui, total: u64) {

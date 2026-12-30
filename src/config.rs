@@ -374,6 +374,13 @@ impl Config {
         }
     }
 
+    /// Ajusta o filtro para que a matéria apareça nas listas.
+    pub fn show(&mut self, subject: &str) {
+        if !self.in_filter(subject) {
+            self.filtro_grupo = self.group_of(subject).unwrap_or_default().into();
+        }
+    }
+
     /// A matéria do grupo escolhida por último, se ela ainda faz parte dele.
     pub fn last_of(&self, group: &str) -> Option<&String> {
         let group = self.grupos.iter().find(|g| g.nome == group)?;
@@ -417,6 +424,16 @@ impl Config {
     pub fn checklist_of(&self, subject: &str) -> &[Item] {
         let list = self.checklists.iter().find(|c| c.materia == subject);
         list.map_or(&[], |c| &c.itens)
+    }
+
+    /// "Checklist 2/7", ou só o nome se ainda não há itens.
+    pub fn checklist_title(&self, subject: &str) -> String {
+        let items = self.checklist_of(subject);
+        if items.is_empty() {
+            return "Checklist".into();
+        }
+        let done = items.iter().filter(|i| i.feito).count();
+        format!("Checklist {done}/{}", items.len())
     }
 
     /// Ignora textos vazios ou repetidos e matérias fora da lista.

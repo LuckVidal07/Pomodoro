@@ -7,7 +7,7 @@ use eframe::egui::{
 };
 
 use super::{
-    BUTTON_RADIUS, Window, bold, capitalize, card, group_filter, hand, heading, pal,
+    BUTTON_RADIUS, Window, bold, capitalize, card, group_filter, hand, heading, list_height, pal,
     picked_subject, subject_choices, subject_list_id,
 };
 use crate::agenda::{
@@ -35,6 +35,8 @@ pub struct Draft {
     pub repeat: Repeat,
     /// Matéria que espera a confirmação para sair do mês.
     clearing: Option<String>,
+    /// Rolar até o formulário, com uma matéria escolhida na lista de baixo.
+    to_form: bool,
 }
 
 impl Draft {
@@ -50,13 +52,14 @@ impl Draft {
             content: String::new(),
             repeat: Repeat::Never,
             clearing: None,
+            to_form: false,
         }
     }
 }
 
 impl Window {
     pub(super) fn agenda_tab(&mut self, ui: &mut Ui) {
-        ScrollArea::vertical().show(ui, |ui| {
+        ScrollArea::vertical().id_salt("agenda_tab").show(ui, |ui| {
             self.schedule_switch(ui);
             ui.add_space(8.0);
             card(ui, |ui| {
@@ -72,10 +75,8 @@ impl Window {
             ui.add_space(8.0);
             card(ui, |ui| self.slot_form(ui));
             let (shown, title) = self.shown_total();
-            if !shown.is_empty() {
-                ui.add_space(8.0);
-                card(ui, |ui| self.totals(ui, &shown, &title));
-            }
+            ui.add_space(8.0);
+            card(ui, |ui| self.totals(ui, &shown, &title));
         });
     }
 
@@ -187,7 +188,12 @@ impl Window {
                     let size = vec2(width, 38.0);
                     if date.month() != shown.month() {
                         ui.allocate_exact_size(size, Sense::hover());
-                    } else if self.day_cell(ui, date, date == today, size) {
+                    } else if self.day_cell(
+                        ui,
+                        (date.day().to_string(), date_text(date)),
+                        date,
+                        size,
+                    ) {
                         chosen = Some(date);
                     }
                 }
@@ -203,15 +209,23 @@ impl Window {
         }
     }
 
-    fn day_cell(&self, ui: &mut Ui, date: NaiveDate, today: bool, size: egui::Vec2) -> bool {
-        let slots = &self.state.config.cronograma_mensal;
+    /// Um dia da semana ou do mês, com as horas marcadas nele.
+    fn day_cell(
+        &self,
+        ui: &mut Ui,
+        (name, label): (String, String),
+        date: NaiveDate,
+        size: egui::Vec2,
+    ) -> bool {
+        let slots = self.state.config.agenda_of(self.slot.monthly);
         let slots: Vec<&Slot> = slots.iter().filter(|s| s.falls_on(date)).collect();
         let minutes: u32 = slots.iter().map(|s| s.minutos).sum();
-        let selected = date == self.slot.date;
+        let selected = date == self.shown_date();
+        let today = date == Local::now().date_naive();
         let (rect, response) = ui.allocate_exact_size(size, Sense::click());
         let mut response = hand(response);
         response.widget_info(|| {
-            egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, date_text(date))
+            egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, &label)
         });
         let p = pal();
         let (fill, color) = if selected {
@@ -233,9 +247,9 @@ impl Window {
             painter.text(at, Align2::CENTER_CENTER, text, font, color);
         };
         if minutes == 0 {
-            line(0.0, date.day().to_string(), 14.0);
+            line(0.0, name, 14.0);
         } else {
-            line(-7.0, date.day().to_string(), 14.0);
+            line(-7.0, name, 14.0);
             line(9.0, format_duration(u64::from(minutes) * 60), 11.0);
             let lines = slots
                 .iter()
@@ -246,25 +260,16 @@ impl Window {
     }
 
     fn day_picker(&mut self, ui: &mut Ui) {
+        let monday = monday_of(Local::now().date_naive());
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            ui.spacing_mut().button_padding.x = 2.0;
             let width = (ui.available_width() - 24.0) / 7.0;
-            for (i, name) in (0..7).map(weekday_name).enumerate() {
-                let p = pal();
-                let selected = self.slot.day == i;
-                let color = if selected { p.on_accent } else { p.text };
-                let mut text = RichText::new(name).size(14.0).color(color);
-                if i == self.today {
-                    text = text.underline();
-                }
-                let button = Button::selectable(selected, text)
-                    .fill(if selected { p.accent } else { p.raised })
-                    .frame_when_inactive(true)
-                    .corner_radius(BUTTON_RADIUS)
-                    .min_size(vec2(width, 30.0));
-                if hand(ui.add(button)).clicked() {
-                    self.slot.day = i;
+            for day in 0..7 {
+                let name = weekday_name(day);
+                let date = monday + Days::new(day as u64);
+                let names = (name.into(), name.into());
+                if self.day_cell(ui, names, date, vec2(width, 38.0)) {
+                    self.slot.day = day;
                 }
             }
         });
@@ -416,6 +421,9 @@ impl Window {
             let day = weekday_name(self.slot.day);
             tf!("Novo horário ({day})", "New time slot ({day})")
         };
+        if std::mem::take(&mut self.slot.to_form) {
+            ui.scroll_to_cursor(Some(Align::Center));
+        }
         heading(ui, &title);
         let config = &self.state.config;
         let draft = &mut self.slot;
@@ -433,7 +441,7 @@ impl Window {
             .unwrap_or_else(|| config.materia_atual.clone());
         ComboBox::from_id_salt(subject_list_id("materia do horario", config))
             .width(ui.available_width())
-            .height(320.0)
+            .height(list_height(ui))
             .truncate()
             .selected_text(picked_subject(config, &subject))
             .show_ui(ui, |ui| {
@@ -566,47 +574,94 @@ impl Window {
 
     fn totals(&mut self, ui: &mut Ui, slots: &[Slot], title: &str) {
         heading(ui, title);
-        for subject in &self.state.config.materias {
-            let own = slots.iter().filter(|s| s.materia == *subject);
-            let own: Vec<Slot> = own.cloned().collect();
-            if own.is_empty() {
+        let config = &self.state.config;
+        let planned = |s: &String| slots.iter().any(|slot| slot.materia == *s);
+        for (group, subjects) in config.subjects_by_group() {
+            // As sem horário também aparecem, para lembrar o que falta marcar.
+            let rows = subjects
+                .into_iter()
+                .filter(|s| planned(s) || config.in_filter(s));
+            let rows: Vec<&String> = rows.collect();
+            if rows.is_empty() {
                 continue;
             }
-            let minutes: u32 = own.iter().map(|s| s.minutos).sum();
-            ui.horizontal(|ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if self.slot.monthly {
-                        // Pede um segundo clique: pode apagar muitas sessões.
-                        let sure = self.slot.clearing.as_ref() == Some(subject);
-                        let text = if sure {
-                            let count = own.len();
-                            tf!("Remover {count}?", "Remove {count}?")
-                        } else {
-                            t!("Limpar", "Clear").into()
-                        };
-                        let color = if sure { pal().phases[0] } else { pal().muted };
-                        let text = RichText::new(text).size(13.0).color(color);
-                        let button = hand(ui.add(Button::new(text).frame(false)));
-                        let button = button.on_hover_text(t!(
-                            "Remove deste mês todas as sessões da matéria",
-                            "Removes all of this subject's sessions this month"
-                        ));
-                        if button.clicked() && sure {
-                            (self.send)(Request::RemoveSlots(own.clone()));
-                            self.slot.clearing = None;
-                        } else if button.clicked() {
-                            self.slot.clearing = Some(subject.clone());
-                        } else if sure && button.clicked_elsewhere() {
-                            self.slot.clearing = None;
-                        }
+            if !config.grupos.is_empty() {
+                let name = group.unwrap_or(t!("Sem grupo", "No group"));
+                ui.label(RichText::new(name).size(13.0).color(pal().muted));
+            }
+            for subject in rows {
+                let picked = Self::total_row(ui, &mut self.slot, &self.send, subject, slots);
+                if picked && !config.in_filter(subject) {
+                    let group = group.unwrap_or_default();
+                    (self.send)(Request::FilterGroup(group.into()));
+                }
+            }
+        }
+    }
+
+    /// As horas marcadas de uma matéria. Clicar no nome a põe no formulário.
+    fn total_row(
+        ui: &mut Ui,
+        draft: &mut Draft,
+        send: &dyn Fn(Request),
+        subject: &String,
+        slots: &[Slot],
+    ) -> bool {
+        let mut picked = false;
+        let own = slots.iter().filter(|s| s.materia == *subject);
+        let own: Vec<Slot> = own.cloned().collect();
+        let minutes: u32 = own.iter().map(|s| s.minutos).sum();
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if draft.monthly && !own.is_empty() {
+                    // Pede um segundo clique: pode apagar muitas sessões.
+                    let sure = draft.clearing.as_ref() == Some(subject);
+                    let text = if sure {
+                        let count = own.len();
+                        tf!("Remover {count}?", "Remove {count}?")
+                    } else {
+                        t!("Limpar", "Clear").into()
+                    };
+                    let color = if sure { pal().phases[0] } else { pal().muted };
+                    let text = RichText::new(text).size(13.0).color(color);
+                    let button = hand(ui.add(Button::new(text).frame(false)));
+                    let button = button.on_hover_text(t!(
+                        "Remove deste mês todas as sessões da matéria",
+                        "Removes all of this subject's sessions this month"
+                    ));
+                    if button.clicked() && sure {
+                        send(Request::RemoveSlots(own.clone()));
+                        draft.clearing = None;
+                    } else if button.clicked() {
+                        draft.clearing = Some(subject.clone());
+                    } else if sure && button.clicked_elsewhere() {
+                        draft.clearing = None;
                     }
-                    let time = format_duration(u64::from(minutes) * 60);
-                    ui.label(RichText::new(time).color(pal().muted));
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        ui.add(Label::new(subject).truncate());
-                    });
+                }
+                let time = if own.is_empty() {
+                    t!("sem horário", "not scheduled").into()
+                } else {
+                    format_duration(u64::from(minutes) * 60)
+                };
+                ui.label(RichText::new(time).color(pal().muted));
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    let label = Label::new(subject)
+                        .truncate()
+                        .show_tooltip_when_elided(false)
+                        .sense(Sense::click());
+                    let label = hand(ui.add(label)).on_hover_text(t!(
+                        "Escolher para um novo horário",
+                        "Pick it for a new time slot"
+                    ));
+                    if label.clicked() {
+                        draft.subject = Some(subject.clone());
+                        draft.to_form = true;
+                        ui.ctx().request_repaint();
+                        picked = true;
+                    }
                 });
             });
-        }
+        });
+        picked
     }
 }
