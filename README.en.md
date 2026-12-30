@@ -24,6 +24,9 @@ The Windows installer is not signed, so SmartScreen may say the app is not
 recognized: **More info > Run anyway**. To check a file, compare it with
 `SHA256SUMS.txt`.
 
+The window needs OpenGL 2.0, which almost any PC with a graphics driver has. It may
+not open in virtual machines.
+
 To build on Linux with [Rust](https://rustup.rs) 1.89 or newer, run
 `./instalar.sh`: it installs to `~/.local/bin`, without sudo.
 

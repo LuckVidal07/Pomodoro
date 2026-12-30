@@ -24,6 +24,9 @@ O instalador do Windows não tem assinatura paga, então o SmartScreen pode avis
 que o app não é conhecido: **Mais informações > Executar assim mesmo**. Para
 conferir o arquivo, compare com `SHA256SUMS.txt`.
 
+A janela precisa de OpenGL 2.0, presente em quase todo PC com o driver de vídeo
+instalado. Em máquinas virtuais, ela pode não abrir.
+
 Para compilar no Linux, com o [Rust](https://rustup.rs) 1.89 ou mais novo, rode
 `./instalar.sh`: ele instala em `~/.local/bin`, sem sudo.
 
