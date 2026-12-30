@@ -229,6 +229,11 @@ Saia do app e apague:
 
 Lucas Renan Cardoso Vidal
 
+## Licença
+
+[PolyForm Noncommercial 1.0.0](LICENSE): pode usar, modificar e distribuir de
+graça, mantendo o aviso de autoria. O uso comercial não é permitido.
+
 ## Organização do código
 
 O app da bandeja guarda todo o estado. A janela é outro processo do mesmo

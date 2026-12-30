@@ -50,7 +50,7 @@ jobs:
           done
           folder="Pomodoro-$VERSION-linux-x64"
           mkdir "$folder"
-          cp target/release/pomodoro pomodoro-chama.svg README.md README.en.md pacotes/linux/pomodoro.desktop "$folder"
+          cp target/release/pomodoro pomodoro-chama.svg LICENSE README.md README.en.md pacotes/linux/pomodoro.desktop "$folder"
           tar -czf "saida/$folder.tar.gz" "$folder"
           ls -l saida
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -112,6 +112,7 @@ jobs:
           $folder = "Pomodoro-$version-windows-x64"
           New-Item -ItemType Directory $folder | Out-Null
           Copy-Item target\release\pomodoro.exe, README.md, README.en.md $folder
+          Copy-Item LICENSE "$folder\LICENSE.txt"
           Compress-Archive $folder "saida\$folder.zip"
           Get-ChildItem saida
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

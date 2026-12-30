@@ -146,3 +146,8 @@ If you installed with `./instalar.sh`, quit the app and delete:
 ## Author
 
 Lucas Renan Cardoso Vidal
+
+## License
+
+[PolyForm Noncommercial 1.0.0](LICENSE): free to use, modify and distribute,
+keeping the copyright notice. Commercial use is not allowed.
