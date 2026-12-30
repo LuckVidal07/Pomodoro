@@ -90,6 +90,8 @@ pub enum Request {
     AddGroup(String),
     /// As matérias do grupo continuam na lista.
     RemoveGroup(String),
+    /// Mostra só as matérias de um grupo. Vazio mostra todas.
+    FilterGroup(String),
     /// (matéria, grupo)
     SetGroup(String, Option<String>),
     /// (matéria, descrição). Um texto vazio a remove.

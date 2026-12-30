@@ -69,6 +69,8 @@ pub struct Config {
     /// continua no histórico e no total.
     pub conquistas_removidas: Vec<String>,
     pub descricoes: Vec<Note>,
+    /// Grupo que filtra as listas de matérias. Vazio mostra todas.
+    pub filtro_grupo: String,
     pub grupos: Vec<Group>,
     pub metas: Vec<Goal>,
     pub cronograma: Vec<Slot>,
@@ -90,6 +92,7 @@ impl Default for Config {
             materias: DEFAULT_SUBJECTS.iter().map(|s| pick(*s).into()).collect(),
             conquistas_removidas: Vec::new(),
             descricoes: Vec::new(),
+            filtro_grupo: String::new(),
             grupos: Vec::new(),
             metas: Vec::new(),
             aviso_agenda: true,
@@ -175,6 +178,7 @@ impl Config {
             });
         }
         config.grupos = groups;
+        config.set_filter(&config.filtro_grupo.clone());
         for note in std::mem::take(&mut config.descricoes) {
             let subject = clean_subject(&note.materia);
             if config.note_of(&subject).is_none() {
@@ -252,6 +256,26 @@ impl Config {
             .iter()
             .find(|g| g.materias.iter().any(|s| s == subject));
         group.map(|g| g.nome.as_str())
+    }
+
+    /// As mesmas seções, só com as do grupo escolhido no filtro.
+    pub fn filtered_subjects(&self) -> Vec<(Option<&str>, Vec<&String>)> {
+        let mut sections = self.subjects_by_group();
+        if !self.filtro_grupo.is_empty() {
+            sections.retain(|(group, _)| *group == Some(&self.filtro_grupo));
+        }
+        sections
+    }
+
+    /// Um grupo que não existe mostra todas.
+    pub fn set_filter(&mut self, group: &str) {
+        let exists = self.grupos.iter().any(|g| g.nome == group);
+        self.filtro_grupo = if exists { group.into() } else { String::new() };
+    }
+
+    pub fn remove_group(&mut self, name: &str) {
+        self.grupos.retain(|g| g.nome != name);
+        self.set_filter(&self.filtro_grupo.clone());
     }
 
     /// O que o usuário escreveu sobre a matéria, se algo.
@@ -371,6 +395,8 @@ impl Config {
              materias = [\n{}]\n\n\
              # Matérias tiradas da tela de conquistas (o histórico fica)\n\
              conquistas_removidas = [{}]\n\n\
+             # Mostrar só as matérias deste grupo (vazio mostra todas)\n\
+             filtro_grupo = {}\n\n\
              # O que estudar em cada matéria (opcional)\n{}\n\
              # Grupos de matérias. Cada matéria fica em um grupo só\n{}\n\
              # Horas a estudar de cada matéria, por semana ou no total\n{}\n\
@@ -390,6 +416,7 @@ impl Config {
             quote(&self.materia_atual),
             subjects,
             removed.join(", "),
+            quote(&self.filtro_grupo),
             notes,
             groups,
             goals,
@@ -495,6 +522,12 @@ mod tests {
             (None, "Cálculo".into()),
         ];
         assert_eq!(names(&config), expected);
+        config.set_filter("Exatas");
+        let shown = config.filtered_subjects();
+        assert_eq!(shown, [(Some("Exatas"), vec![&"Canto".to_string()])]);
+        config.remove_group("Exatas");
+        assert_eq!(config.filtro_grupo, "");
+        assert_eq!(config.filtered_subjects().len(), 2);
         config.set_group("Violão", None);
         assert_eq!(config.group_of("Violão"), None);
     }

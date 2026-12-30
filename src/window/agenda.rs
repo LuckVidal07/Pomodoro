@@ -5,7 +5,7 @@ use eframe::egui::{
     Align, Button, ComboBox, DragValue, Label, Layout, RichText, ScrollArea, Ui, vec2,
 };
 
-use super::{BUTTON_RADIUS, Window, bold, card, hand, heading, pal, subject_choices};
+use super::{BUTTON_RADIUS, Window, bold, card, group_filter, hand, heading, pal, subject_choices};
 use crate::agenda::{Planned, Slot, current, format_time, parse_time, plan, weekday_name};
 use crate::history::format_duration;
 use crate::ipc::{Request, Tab};
@@ -194,6 +194,9 @@ impl Window {
             .subject
             .clone()
             .unwrap_or_else(|| config.materia_atual.clone());
+        if let Some(group) = group_filter(ui, config, ui.available_width()) {
+            (self.send)(Request::FilterGroup(group));
+        }
         ComboBox::from_id_salt("materia do horario")
             .width(ui.available_width())
             .height(320.0)

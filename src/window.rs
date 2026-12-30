@@ -23,7 +23,7 @@ use eframe::egui::{
 
 use crate::agenda::weekday_name;
 use crate::app::{PRESETS, count};
-use crate::config::{Config, Goal, MAX_GOAL_HOURS, MAX_NOTE};
+use crate::config::{Config, Goal, MAX_GOAL_HOURS, MAX_NOTE, clean_subject};
 use crate::fire::{self, Fire};
 use crate::history::format_duration;
 use crate::i18n::{self, Language, pick};
@@ -100,7 +100,8 @@ const BUTTON_RADIUS: CornerRadius = CornerRadius::same(7);
 /// Largura máxima do conteúdo, para não esticar em janelas grandes.
 const MAX_WIDTH: f32 = 440.0;
 const TAB_FONT: f32 = 14.0;
-const PICKER_WIDTH: f32 = 260.0;
+const PICKER_WIDTH: f32 = 240.0;
+const FILTER_WIDTH: f32 = 130.0;
 
 pub fn run(mut connection: Connection, mut tab: Tab) -> Result<(), Box<dyn Error>> {
     let send = connection.sender()?;
@@ -357,8 +358,14 @@ impl Window {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 self.followed_slot(ui);
             } else {
+                // Com grupos, o filtro fica ao lado da matéria.
+                let filter = !self.state.config.grupos.is_empty();
+                let width = PICKER_WIDTH + if filter { FILTER_WIDTH + 8.0 } else { 0.0 };
                 ui.horizontal(|ui| {
-                    ui.add_space((ui.available_width() - PICKER_WIDTH) / 2.0);
+                    ui.add_space((ui.available_width() - width) / 2.0);
+                    if let Some(group) = group_filter(ui, &self.state.config, FILTER_WIDTH) {
+                        (self.send)(Request::FilterGroup(group));
+                    }
                     self.subject_picker(ui);
                 });
                 self.subject_goal(ui);
@@ -978,15 +985,29 @@ impl Window {
         heading(ui, t!("Matérias", "Subjects"));
         if let Some(name) = add_field(ui, &mut self.new_subject, t!("Nova matéria", "New subject"))
         {
+            let subject = clean_subject(&name);
             (self.send)(Request::AddSubject(name));
+            // Com um filtro ligado, a nova entra no grupo e continua à vista.
+            let filter = &self.state.config.filtro_grupo;
+            if !filter.is_empty() {
+                (self.send)(Request::SetGroup(subject, Some(filter.clone())));
+            }
         }
         let note = t!(
             "Clique em \"definir\" ou arraste para escolher as horas a estudar de cada matéria. Zero remove a meta.",
             "Click \"set\" or drag to choose how many hours to study each subject. Zero removes the goal."
         );
         ui.label(RichText::new(note).size(13.0).color(pal().muted));
+        if let Some(group) = group_filter(ui, &self.state.config, ui.available_width()) {
+            (self.send)(Request::FilterGroup(group));
+        }
         let subjects = &self.state.config.materias;
+        let filter = self.state.config.filtro_grupo.as_str();
         for subject in subjects {
+            let group = self.state.config.group_of(subject);
+            if !filter.is_empty() && group != Some(filter) {
+                continue;
+            }
             let note = self.state.config.note_of(subject);
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1156,11 +1177,45 @@ impl eframe::App for Window {
 
 // --- Peças visuais ---
 
+/// Escolha do grupo que filtra as matérias. Devolve o novo filtro, com um texto
+/// vazio para todas. Não aparece se não há grupos.
+fn group_filter(ui: &mut Ui, config: &Config, width: f32) -> Option<String> {
+    if config.grupos.is_empty() {
+        return None;
+    }
+    let all = t!("Todos", "All");
+    let current = config.filtro_grupo.as_str();
+    let mut chosen = None;
+    ComboBox::from_id_salt("filtro de grupo")
+        .width(width)
+        .height(320.0)
+        .truncate()
+        .selected_text(if current.is_empty() { all } else { current })
+        .show_ui(ui, |ui| {
+            let groups = config.grupos.iter().map(|g| g.nome.as_str());
+            for name in std::iter::once("").chain(groups) {
+                let label = if name.is_empty() { all } else { name };
+                if ui.selectable_label(name == current, label).clicked() {
+                    chosen = Some(name.to_owned());
+                }
+            }
+        })
+        .response
+        .on_hover_text(t!("Mostrar só um grupo", "Show only one group"));
+    chosen
+}
+
 /// As matérias de uma lista de escolha, separadas por grupo.
 fn subject_choices(ui: &mut Ui, config: &Config, current: &str) -> Option<String> {
     let mut chosen = None;
-    for (i, (group, subjects)) in config.subjects_by_group().into_iter().enumerate() {
-        if group.is_some() || i > 0 {
+    let sections = config.filtered_subjects();
+    if sections.is_empty() {
+        let text = t!("Nenhuma matéria neste grupo", "No subjects in this group");
+        ui.label(RichText::new(text).size(13.0).color(pal().muted));
+    }
+    let filtered = !config.filtro_grupo.is_empty();
+    for (i, (group, subjects)) in sections.into_iter().enumerate() {
+        if !filtered && (group.is_some() || i > 0) {
             if i > 0 {
                 ui.add_space(4.0);
             }
@@ -2141,6 +2196,47 @@ mod tests {
         h.run();
         h.get_by_label("Grupos nos últimos 7 dias");
         h.get_by_label("50min (0min no total)");
+    }
+
+    #[test]
+    fn filtro_mostra_so_as_materias_do_grupo() {
+        let (mut h, sent, tx) = window(Tab::Settings);
+        assert!(h.query_by_value("Todos").is_none());
+        let mut changed = snapshot();
+        changed.config.add_group("Música");
+        changed.config.set_group("Leitura", Some("Música"));
+        tx.send(changed.clone()).unwrap();
+        h.state_mut().tab = Tab::Timer;
+        h.run();
+        h.get_by_value("Todos").click();
+        h.run();
+        h.get_by_label("Música").click();
+        h.run();
+        assert_eq!(*sent.borrow(), [Request::FilterGroup("Música".into())]);
+        sent.borrow_mut().clear();
+        changed.config.set_filter("Música");
+        tx.send(changed).unwrap();
+        h.run();
+        h.get_by_value("Estudo").click();
+        h.run();
+        assert!(h.query_by_label("Projeto").is_none());
+        h.get_by_label("Leitura").click();
+        h.run();
+        assert_eq!(*sent.borrow(), [Request::SelectSubject("Leitura".into())]);
+        sent.borrow_mut().clear();
+        // Nos Ajustes, uma matéria nova entra no grupo do filtro.
+        h.state_mut().tab = Tab::Settings;
+        h.state_mut().new_subject = " Canto ".into();
+        h.run();
+        assert_eq!(h.get_all_by_label("Adicionar descrição").count(), 1);
+        h.get_all_by_label("Adicionar").next().unwrap().click();
+        h.run();
+        let group = Some("Música".into());
+        let expected = [
+            Request::AddSubject(" Canto ".into()),
+            Request::SetGroup("Canto".into(), group),
+        ];
+        assert_eq!(*sent.borrow(), expected);
     }
 
     #[test]

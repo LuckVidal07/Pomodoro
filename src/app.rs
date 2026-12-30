@@ -266,7 +266,11 @@ impl App {
                 self.save_config();
             }
             Request::RemoveGroup(name) => {
-                self.config.grupos.retain(|g| g.nome != name);
+                self.config.remove_group(&name);
+                self.save_config();
+            }
+            Request::FilterGroup(group) => {
+                self.config.set_filter(&group);
                 self.save_config();
             }
             Request::SetGroup(subject, group) => {
@@ -852,6 +856,9 @@ impl App {
             seguir_agenda: self.config.seguir_agenda,
             conquistas_removidas: self.config.conquistas_removidas.clone(),
             materias: self.config.materias.clone(),
+            descricoes: self.config.descricoes.clone(),
+            filtro_grupo: self.config.filtro_grupo.clone(),
+            grupos: self.config.grupos.clone(),
             metas: self.config.metas.clone(),
             cronograma: self.config.cronograma.clone(),
             ..new
