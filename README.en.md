@@ -10,7 +10,7 @@ Windows and Linux · English and Portuguese · Free, written in Rust
 
 [**Download**](https://github.com/LuckVidal07/Pomodoro/releases/latest) · [**Build a schedule with AI**](docs/schedule-with-ai.md) · [Português](README.md)
 
-<img src="docs/imagens/en/capa.png" width="860" alt="Three Pomodoro windows: the monthly schedule, the timer with its burning ring, and progress with a 39-day streak">
+<img src="docs/imagens/en/capa.webp" width="860" alt="Three Pomodoro windows: the monthly schedule, the timer with its burning ring, and progress with a 39-day streak">
 
 </div>
 

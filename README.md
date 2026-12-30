@@ -10,7 +10,7 @@ Windows e Linux · Português e inglês · Gratuito, feito em Rust
 
 [**Baixar**](https://github.com/LuckVidal07/Pomodoro/releases/latest) · [**Montar o cronograma com IA**](docs/cronograma-com-ia.md) · [English](README.en.md)
 
-<img src="docs/imagens/pt/capa.png" width="860" alt="Três janelas do Pomodoro: a agenda do mês, o timer com o anel em chamas e o progresso com 39 dias de ofensiva">
+<img src="docs/imagens/pt/capa.webp" width="860" alt="Três janelas do Pomodoro: a agenda do mês, o timer com o anel em chamas e o progresso com 39 dias de ofensiva">
 
 </div>
 
