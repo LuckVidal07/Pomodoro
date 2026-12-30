@@ -11,7 +11,7 @@ use chrono::{Datelike, Days, Local, NaiveDate, NaiveDateTime, Timelike};
 use crate::achievements;
 use crate::agenda::{self, Planned, Slot, weekday_name};
 use crate::backup::Backup;
-use crate::config::{Config, Goal, MAX_GOAL_HOURS, PRESETS, clean_subject, shorten};
+use crate::config::{Config, Item, PRESETS, clean_subject, shorten};
 use crate::history::{History, Record, format_duration};
 use crate::i18n::{self, Language, pick};
 use crate::icon::{self, Glyph, Look};
@@ -277,7 +277,7 @@ impl App {
                 self.save_config();
             }
             Request::AddItem(subject, text) => {
-                self.config.add_item(&subject, &text);
+                self.config.add_items(&subject, vec![Item::new(&text)]);
                 self.save_config();
             }
             Request::CheckItem(subject, text, done) => {
@@ -288,7 +288,14 @@ impl App {
                 self.config.remove_item(&subject, &text);
                 self.save_config();
             }
-            Request::SetGoal(goal) => self.set_goal(goal),
+            Request::SetItemHours(subject, text, hours) => {
+                self.config.set_item_hours(&subject, &text, hours);
+                self.save_config();
+            }
+            Request::SetGoal(goal) => {
+                self.config.set_goal(goal);
+                self.save_config();
+            }
             Request::AddSlots(slots) => self.add_slots(slots),
             Request::RemoveSlots(slots) => {
                 for monthly in [false, true] {
@@ -586,12 +593,7 @@ impl App {
         let before = self.config.checklists.len();
         for list in checklists {
             if self.config.checklist_of(&list.materia).is_empty() {
-                for item in list.itens {
-                    self.config.add_item(&list.materia, &item.texto);
-                    if item.feito {
-                        self.config.check_item(&list.materia, &item.texto, true);
-                    }
-                }
+                self.config.add_items(&list.materia, list.itens);
             }
         }
         let new_lists = self.config.checklists.len() - before;
@@ -870,28 +872,6 @@ impl App {
         })
     }
 
-    fn set_goal(&mut self, goal: Goal) {
-        if !self.config.materias.contains(&goal.materia) {
-            return;
-        }
-        let goals = &mut self.config.metas;
-        let hours = goal.horas.min(MAX_GOAL_HOURS);
-        match goals.iter_mut().find(|g| g.materia == goal.materia) {
-            _ if hours == 0 => goals.retain(|g| g.materia != goal.materia),
-            Some(current) => {
-                *current = Goal {
-                    horas: hours,
-                    ..goal
-                }
-            }
-            None => goals.push(Goal {
-                horas: hours,
-                ..goal
-            }),
-        }
-        self.save_config();
-    }
-
     /// Aplica os ajustes da janela. As matérias têm pedidos próprios.
     fn set_options(&mut self, new: Config) {
         let new = Config {
@@ -1073,7 +1053,7 @@ impl App {
             .map(|item| {
                 let (subject, text) = (subject.clone(), item.texto.clone());
                 let done = item.feito;
-                check(&shorten(&item.texto, 60), done, move |app| {
+                check(&shorten(&item.title(), 60), done, move |app| {
                     app.config.check_item(&subject, &text, !done);
                     app.save_config();
                 })

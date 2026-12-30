@@ -7,9 +7,7 @@ use std::{fs, io};
 use serde::{Deserialize, Serialize};
 
 use crate::agenda::Slot;
-use crate::config::{
-    Checklist, Config, Goal, Group, MAX_GOAL_HOURS, Note, clean_item, clean_subject,
-};
+use crate::config::{Checklist, Config, Goal, Group, Item, MAX_GOAL_HOURS, Note, clean_subject};
 use crate::history::Record;
 
 const VERSION: u32 = 1;
@@ -87,9 +85,8 @@ impl Backup {
         }
         for list in &mut backup.checklists {
             list.materia = clean_subject(&list.materia);
-            for item in &mut list.itens {
-                item.texto = clean_item(&item.texto);
-            }
+            let items = std::mem::take(&mut list.itens);
+            list.itens = items.into_iter().map(Item::clean).collect();
         }
         for group in &mut backup.grupos {
             group.nome = clean_subject(&group.nome);

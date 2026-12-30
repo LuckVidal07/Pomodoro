@@ -392,7 +392,7 @@ impl Window {
             self.subject_links(ui);
             self.current_note(ui);
             // O anel usa o que sobra depois dos controles.
-            let size = (ui.available_height() - 205.0).clamp(150.0, 320.0);
+            let size = (ui.available_height() - 205.0).clamp(130.0, 320.0);
             ui.add_space(6.0);
             self.ring(ui, size);
             ui.add_space(16.0);
@@ -479,13 +479,14 @@ impl Window {
         };
         let gap = 16.0;
         let width = measure(config.checklist_title(subject))
+            + 2.0 * ui.spacing().button_padding.x
             + goal.clone().map_or(0.0, |g| measure(g) + gap);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
             ui.add_space((ui.available_width() - width) / 2.0);
             if let Some(goal) = goal {
                 let text = RichText::new(goal).size(14.0).color(pal().muted);
-                let link = Button::new(text).frame(false).min_size(vec2(0.0, 20.0));
+                let link = Button::new(text).frame(false).min_size(vec2(0.0, 28.0));
                 if hand(ui.add(link)).clicked() {
                     self.tab = Tab::Settings;
                 }
@@ -507,15 +508,15 @@ impl Window {
         let Some(note) = note.filter(|_| shown) else {
             return;
         };
-        // Em janelas baixas fica em uma linha, para os botões caberem.
-        let rows = if ui.available_height() > 440.0 { 2 } else { 1 };
+        // Até três linhas, se o anel e os botões continuam cabendo.
+        let rows = (ui.available_height() - 360.0) / 19.0;
         let mut job = LayoutJob::simple(
             note.split_whitespace().collect::<Vec<_>>().join(" "),
             FontId::proportional(14.0),
             pal().text,
             ui.available_width() - 24.0,
         );
-        job.wrap.max_rows = rows;
+        job.wrap.max_rows = rows.clamp(1.0, 3.0) as usize;
         job.halign = Align::Center;
         // A dica com o texto inteiro é a de baixo, não a que o egui já põe.
         let label = egui::Label::new(job)
@@ -1079,6 +1080,7 @@ impl Window {
                 continue;
             }
             let note = self.state.config.note_of(subject);
+            let sum = self.state.config.checklist_hours(subject);
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let button = Button::new(
@@ -1097,7 +1099,7 @@ impl Window {
                     {
                         (self.send)(Request::RemoveSubject(subject.clone()));
                     }
-                    if let Some(goal) = goal_editor(ui, subject, self.goal_of(subject)) {
+                    if let Some(goal) = goal_editor(ui, subject, self.goal_of(subject), sum) {
                         (self.send)(Request::SetGoal(goal));
                     }
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -1418,7 +1420,12 @@ fn add_field(ui: &mut Ui, text: &mut String, hint: &str) -> Option<String> {
 }
 
 /// Horas e período da meta de uma matéria. Devolve a meta se ela mudou.
-fn goal_editor(ui: &mut Ui, subject: &str, current: Option<&GoalProgress>) -> Option<Goal> {
+fn goal_editor(
+    ui: &mut Ui,
+    subject: &str,
+    current: Option<&GoalProgress>,
+    sum: u32,
+) -> Option<Goal> {
     let mut goal = current.map_or(
         Goal {
             materia: subject.into(),
@@ -1443,30 +1450,72 @@ fn goal_editor(ui: &mut Ui, subject: &str, current: Option<&GoalProgress>) -> Op
         ));
         if response.clicked() {
             goal.por_semana = !goal.por_semana;
+            if goal.por_semana && sum > 0 {
+                // A soma do checklist não cabe em uma semana: começa por pouco.
+                goal.horas = goal.horas.min(5);
+            }
             changed = true;
         }
     }
-    // Enquanto arrasta, o valor fica guardado aqui; só o final é enviado.
+    if sum > 0 && !goal.por_semana {
+        // A soma do checklist: só muda pelas horas dos itens.
+        let text = Button::new(format!("{} h", goal.horas))
+            .sense(Sense::hover())
+            .frame(false)
+            .min_size(vec2(72.0, 30.0));
+        ui.add(text).on_hover_text(t!(
+            "Soma das horas do checklist. Mude as horas de cada item nele.",
+            "Sum of the checklist hours. Change each item's hours there."
+        ));
+        return changed.then_some(goal);
+    }
     let id = ui.id().with(("meta", subject));
-    let mut hours = ui.data(|d| d.get_temp(id)).unwrap_or(goal.horas);
-    let drag = DragValue::new(&mut hours)
-        .range(0..=MAX_GOAL_HOURS)
+    let size = vec2(72.0, 30.0);
+    let (_, hours) = hours_field(
+        ui,
+        id,
+        goal.horas,
+        MAX_GOAL_HOURS,
+        size,
+        t!("definir", "set"),
+    );
+    changed |= hours != goal.horas;
+    goal.horas = hours;
+    changed.then_some(goal)
+}
+
+/// Campo de horas que se arrasta ou digita. Enquanto arrasta, devolve o valor
+/// antigo: só o final conta.
+fn hours_field(
+    ui: &mut Ui,
+    id: egui::Id,
+    hours: u32,
+    max: u32,
+    size: Vec2,
+    empty: &'static str,
+) -> (Response, u32) {
+    let mut value = ui.data(|d| d.get_temp(id)).unwrap_or(hours);
+    let drag = DragValue::new(&mut value)
+        .range(0..=max)
         .speed(0.1)
         .update_while_editing(false)
-        .custom_formatter(|n, _| match n as u32 {
-            0 => t!("definir", "set").into(),
+        .custom_formatter(move |n, _| match n as u32 {
+            0 => empty.into(),
             n => format!("{n} h"),
         })
-        .custom_parser(|text| text.trim().trim_end_matches('h').trim().parse().ok());
-    let response = ui.add_sized([72.0, 30.0], drag);
+        .custom_parser(|text| match text.trim().trim_end_matches('h').trim() {
+            // Apagar o número tira as horas.
+            "" => Some(0.0),
+            text => text.parse().ok(),
+        });
+    let response = ui.add_sized(size, drag);
     if response.dragged() {
-        ui.data_mut(|d| d.insert_temp(id, hours));
+        ui.data_mut(|d| d.insert_temp(id, value));
+        (response, hours)
     } else {
         ui.data_mut(|d| d.remove_temp::<u32>(id));
-        changed |= hours != goal.horas;
-        goal.horas = hours;
+        (response, value)
     }
-    changed.then_some(goal)
 }
 
 fn goals_card(ui: &mut Ui, goals: &[GoalProgress]) {
@@ -1922,6 +1971,7 @@ mod tests {
 
     use super::*;
     use crate::agenda::Slot;
+    use crate::config::Item;
     use crate::ipc::Day;
 
     fn snapshot() -> Snapshot {
@@ -2528,8 +2578,8 @@ mod tests {
         assert_eq!(*sent.borrow(), [expected]);
         sent.borrow_mut().clear();
         let mut changed = snapshot();
-        changed.config.add_item(&subject, "Capítulo 1");
-        changed.config.add_item(&subject, "Capítulo 2");
+        let items = ["Capítulo 1 (3h)", "Capítulo 2 (4h)"].map(Item::new);
+        changed.config.add_items(&subject, items.into());
         tx.send(changed.clone()).unwrap();
         h.run();
         // Marcar não fecha a lista.
@@ -2542,6 +2592,7 @@ mod tests {
         tx.send(changed).unwrap();
         h.run();
         h.get_by_label("Capítulo 2");
+        h.get_by_label("Soma: 7h, a meta total da matéria");
         h.get_by_label("Checklist 1/2");
         h.state_mut().tab = Tab::Settings;
         h.run();

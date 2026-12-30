@@ -1,5 +1,11 @@
 ## Novidades
 
+**1.3.3**:
+
+- Cada item do checklist pode ter horas, se você quiser, e o total da matéria é a soma
+  delas. Sem horas nos itens, o total continua sendo definido à mão.
+- Timer: o checklist virou botão e a descrição aparece em até três linhas.
+
 **1.3.2**: a Agenda mostra só as matérias adicionadas no dia escolhido.
 
 **1.3.1**:
@@ -43,6 +49,12 @@ O instalador do Windows não tem assinatura paga, então o SmartScreen pode avis
 que o app não é conhecido: **Mais informações > Executar assim mesmo**.
 
 ## What's new
+
+**1.3.3**:
+
+- Checklist items can have hours, if you want, and the subject's total is their sum.
+  With no hours on the items, you still set the total yourself.
+- Timer: the checklist is now a button and the description shows up to three lines.
 
 **1.3.2**: the Schedule tab shows only the subjects added to the selected day.
 

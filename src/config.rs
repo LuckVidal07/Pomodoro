@@ -66,7 +66,52 @@ pub struct Item {
     pub texto: String,
     #[serde(default)]
     pub feito: bool,
+    /// Horas previstas. A soma delas é a meta total da matéria. Zero não conta.
+    #[serde(default)]
+    pub horas: u32,
 }
+
+impl Item {
+    pub fn new(text: &str) -> Self {
+        Self {
+            texto: text.into(),
+            feito: false,
+            horas: 0,
+        }
+    }
+
+    /// Arruma o texto e tira dele as horas, como em "Capítulo 1 (3h)".
+    pub fn clean(mut self) -> Self {
+        self.texto = clean_item(&self.texto);
+        if self.horas == 0
+            && let Some((text, hours)) = split_hours(&self.texto)
+        {
+            (self.texto, self.horas) = (text, hours);
+        }
+        self.horas = self.horas.min(MAX_ITEM_HOURS);
+        self
+    }
+
+    /// "Capítulo 1 (3h)".
+    pub fn title(&self) -> String {
+        match self.horas {
+            0 => self.texto.clone(),
+            hours => format!("{} ({hours}h)", self.texto),
+        }
+    }
+}
+
+fn split_hours(text: &str) -> Option<(String, u32)> {
+    text.match_indices('(').find_map(|(start, _)| {
+        let end = start + text[start..].find(')')?;
+        let hours = text[start + 1..end].trim().strip_suffix('h')?;
+        let hours = hours.trim().parse().ok().filter(|h| *h > 0)?;
+        let rest = format!("{}{}", text[..start].trim_end(), &text[end + 1..]);
+        (!rest.is_empty()).then_some((rest, hours))
+    })
+}
+
+pub const MAX_ITEM_HOURS: u32 = 999;
 
 pub const MAX_ITEMS: usize = 200;
 /// Em caracteres.
@@ -234,10 +279,7 @@ impl Config {
         for list in std::mem::take(&mut config.checklists) {
             let subject = clean_subject(&list.materia);
             for item in list.itens {
-                config.add_item(&subject, &item.texto);
-                if item.feito {
-                    config.check_item(&subject, &clean_item(&item.texto), true);
-                }
+                config.insert_item(&subject, item);
             }
         }
         let mut goals: Vec<Goal> = Vec::new();
@@ -257,6 +299,9 @@ impl Config {
             }
         }
         config.metas = goals;
+        for subject in config.materias.clone() {
+            config.sync_goal(&subject);
+        }
         // Uma matéria que voltou para a lista volta também às conquistas.
         let subjects = &config.materias;
         config
@@ -437,20 +482,23 @@ impl Config {
     }
 
     /// Ignora textos vazios ou repetidos e matérias fora da lista.
-    pub fn add_item(&mut self, subject: &str, text: &str) {
-        let texto = clean_item(text);
+    pub fn add_items(&mut self, subject: &str, items: Vec<Item>) {
+        for item in items {
+            self.insert_item(subject, item);
+        }
+        self.sync_goal(subject);
+    }
+
+    fn insert_item(&mut self, subject: &str, item: Item) {
+        let item = item.clean();
         let items = self.checklist_of(subject);
-        if texto.is_empty()
+        if item.texto.is_empty()
             || items.len() >= MAX_ITEMS
-            || items.iter().any(|i| i.texto == texto)
+            || items.iter().any(|i| i.texto == item.texto)
             || !self.materias.iter().any(|s| s == subject)
         {
             return;
         }
-        let item = Item {
-            texto,
-            feito: false,
-        };
         match self.checklists.iter_mut().find(|c| c.materia == subject) {
             Some(list) => list.itens.push(item),
             None => self.checklists.push(Checklist {
@@ -460,21 +508,84 @@ impl Config {
         }
     }
 
+    /// Soma das horas dos itens, feitos ou não.
+    pub fn checklist_hours(&self, subject: &str) -> u32 {
+        self.checklist_of(subject).iter().map(|i| i.horas).sum()
+    }
+
+    /// Com horas no checklist, a meta total é a soma delas. A semanal continua
+    /// sendo a que o usuário escolheu.
+    fn sync_goal(&mut self, subject: &str) {
+        let hours = self.checklist_hours(subject).min(MAX_GOAL_HOURS);
+        if hours == 0 {
+            return;
+        }
+        match self.metas.iter_mut().find(|g| g.materia == subject) {
+            Some(goal) if goal.por_semana => {}
+            Some(goal) => goal.horas = hours,
+            None => self.metas.push(Goal {
+                materia: subject.into(),
+                horas: hours,
+                por_semana: false,
+            }),
+        }
+    }
+
+    /// Depois de mudar o checklist. Sem mais horas nele, a meta que era a soma
+    /// deixa de existir.
+    fn update_goal(&mut self, subject: &str, before: u32) {
+        if before > 0 && self.checklist_hours(subject) == 0 {
+            self.metas.retain(|g| g.materia != subject || g.por_semana);
+        }
+        self.sync_goal(subject);
+    }
+
+    pub fn set_item_hours(&mut self, subject: &str, text: &str, hours: u32) {
+        let before = self.checklist_hours(subject);
+        if let Some(item) = self.item_mut(subject, text) {
+            item.horas = hours.min(MAX_ITEM_HOURS);
+        }
+        self.update_goal(subject, before);
+    }
+
+    fn item_mut(&mut self, subject: &str, text: &str) -> Option<&mut Item> {
+        let list = self.checklists.iter_mut().find(|c| c.materia == subject)?;
+        list.itens.iter_mut().find(|i| i.texto == text)
+    }
+
+    /// Zero horas remove a meta.
+    pub fn set_goal(&mut self, goal: Goal) {
+        if !self.materias.contains(&goal.materia) {
+            return;
+        }
+        let subject = goal.materia.clone();
+        let goal = Goal {
+            horas: goal.horas.min(MAX_GOAL_HOURS),
+            ..goal
+        };
+        match self.metas.iter_mut().find(|g| g.materia == subject) {
+            _ if goal.horas == 0 => self.metas.retain(|g| g.materia != subject),
+            Some(current) => *current = goal,
+            None => self.metas.push(goal),
+        }
+        self.sync_goal(&subject);
+    }
+
     pub fn check_item(&mut self, subject: &str, text: &str, done: bool) {
-        let list = self.checklists.iter_mut().find(|c| c.materia == subject);
-        let item = list.and_then(|c| c.itens.iter_mut().find(|i| i.texto == text));
-        if let Some(item) = item {
+        if let Some(item) = self.item_mut(subject, text) {
             item.feito = done;
         }
     }
 
     pub fn remove_item(&mut self, subject: &str, text: &str) {
+        let before = self.checklist_hours(subject);
         for list in &mut self.checklists {
             if list.materia == subject {
                 list.itens.retain(|i| i.texto != text);
             }
         }
         self.checklists.retain(|c| !c.itens.is_empty());
+        self.update_goal(subject, before);
     }
 
     /// O que o usuário escreveu sobre a matéria, se algo.
@@ -539,7 +650,8 @@ impl Config {
             .map(|c| {
                 let items = c.itens.iter().map(|i| {
                     let text = quote(&i.texto);
-                    format!("    {{ texto = {text}, feito = {} }},\n", i.feito)
+                    let (done, hours) = (i.feito, i.horas);
+                    format!("    {{ texto = {text}, feito = {done}, horas = {hours} }},\n")
                 });
                 let (subject, items) = (quote(&c.materia), items.collect::<String>());
                 format!("\n[[checklists]]\nmateria = {subject}\nitens = [\n{items}]\n")
@@ -675,7 +787,7 @@ pub fn clean_subject(name: &str) -> String {
     name.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-pub fn clean_item(text: &str) -> String {
+fn clean_item(text: &str) -> String {
     let text: String = clean_subject(text).chars().take(MAX_ITEM).collect();
     text.trim_end().into()
 }
@@ -702,10 +814,12 @@ mod tests {
                     Item {
                         texto: "Leis de \"Newton\" \\ {1}, [2]".into(),
                         feito: true,
+                        horas: 0,
                     },
                     Item {
                         texto: "Lista 2".into(),
                         feito: false,
+                        horas: 0,
                     },
                 ],
             }],
@@ -783,6 +897,43 @@ mod tests {
     }
 
     #[test]
+    fn meta_total_e_a_soma_do_checklist() {
+        let mut config = Config::parse(
+            "materias = ['A', 'B']\n[[checklists]]\nmateria = 'A'\n\
+             itens = [{ texto = 'Leis (10h): Ohm' }, { texto = 'Nós ( 14h )' }]\n\
+             [[metas]]\nmateria = 'A'\nhoras = 90",
+        )
+        .unwrap();
+        let goal = |c: &Config, s: &str| {
+            let goal = c.metas.iter().find(|g| g.materia == s);
+            goal.map(|g| (g.horas, g.por_semana))
+        };
+        assert_eq!(config.checklist_of("A")[0].title(), "Leis: Ohm (10h)");
+        assert_eq!(config.checklist_of("A")[1].texto, "Nós");
+        assert_eq!(goal(&config, "A"), Some((24, false)));
+        config.set_item_hours("A", "Nós", 5);
+        assert_eq!(goal(&config, "A"), Some((15, false)));
+        config.add_items("B", vec![Item::new("sem horas (a revisar)")]);
+        assert_eq!(goal(&config, "B"), None);
+        config.set_item_hours("B", "sem horas (a revisar)", 2);
+        assert_eq!(goal(&config, "B"), Some((2, false)));
+        // A semanal é escolhida à mão; ao voltar para o total, vale a soma.
+        let weekly = |horas, por_semana| Goal {
+            materia: "A".into(),
+            horas,
+            por_semana,
+        };
+        config.set_goal(weekly(4, true));
+        assert_eq!(goal(&config, "A"), Some((4, true)));
+        config.set_goal(weekly(4, false));
+        assert_eq!(goal(&config, "A"), Some((15, false)));
+        config.remove_item("A", "Leis: Ohm");
+        assert_eq!(goal(&config, "A"), Some((5, false)));
+        config.remove_item("A", "Nós");
+        assert_eq!(goal(&config, "A"), None);
+    }
+
+    #[test]
     fn checklist_sem_repetidos_nem_vazios() {
         let mut config = Config::parse(
             "materias = ['A', 'B']\n[[checklists]]\nmateria = ' A '\n\
@@ -793,7 +944,7 @@ mod tests {
         assert_eq!(config.checklists.len(), 1);
         assert_eq!(config.checklist_of("A").len(), 1);
         assert!(config.checklist_of("A")[0].feito);
-        config.add_item("B", "três");
+        config.add_items("B", vec![Item::new("três")]);
         config.check_item("B", "três", true);
         config.check_item("B", "três", false);
         assert!(!config.checklist_of("B")[0].feito);

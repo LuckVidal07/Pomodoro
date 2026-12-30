@@ -6,16 +6,16 @@ use eframe::egui::{
     vec2,
 };
 
-use super::{add_field, hand, pal};
-use crate::config::{Config, MAX_ITEMS};
+use super::{BUTTON_RADIUS, add_field, hand, hours_field, pal};
+use crate::config::{Config, Item, MAX_ITEM_HOURS, MAX_ITEMS};
 use crate::ipc::Request;
 
 /// Botão que abre os itens por cima da janela, sem sair do Timer.
 pub fn button(ui: &mut Ui, config: &Config, subject: &str, new: &mut String) -> Option<Request> {
-    let text = RichText::new(config.checklist_title(subject))
-        .size(14.0)
-        .color(pal().text);
-    let button = Button::new(text).frame(false).min_size(vec2(0.0, 20.0));
+    let text = RichText::new(config.checklist_title(subject)).size(14.0);
+    let button = Button::new(text)
+        .corner_radius(BUTTON_RADIUS)
+        .min_size(vec2(0.0, 28.0));
     let menu = MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside);
     let (response, inner) = MenuButton::from_button(button).config(menu).ui(ui, |ui| {
         ui.set_width(330.0);
@@ -49,6 +49,10 @@ pub fn editor(ui: &mut Ui, config: &Config, subject: &str, new: &mut String) -> 
                         {
                             request = Some(Request::RemoveItem(subject.into(), item.texto.clone()));
                         }
+                        if let Some(hours) = item_hours(ui, subject, item) {
+                            let text = item.texto.clone();
+                            request = Some(Request::SetItemHours(subject.into(), text, hours));
+                        }
                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                             ui.style_mut().wrap_mode = Some(TextWrapMode::Truncate);
                             let mut text = RichText::new(&item.texto).size(14.0);
@@ -66,6 +70,14 @@ pub fn editor(ui: &mut Ui, config: &Config, subject: &str, new: &mut String) -> 
                 });
             }
         });
+    let hours = config.checklist_hours(subject);
+    if hours > 0 {
+        let text = tf!(
+            "Soma: {hours}h, a meta total da matéria",
+            "Sum: {hours}h, the subject's total goal"
+        );
+        ui.label(RichText::new(text).size(13.0).color(pal().muted));
+    }
     if items.len() < MAX_ITEMS {
         let hint = t!("Novo item, como Capítulo 3", "New item, like Chapter 3");
         if let Some(text) = add_field(ui, new, hint) {
@@ -73,4 +85,17 @@ pub fn editor(ui: &mut Ui, config: &Config, subject: &str, new: &mut String) -> 
         }
     }
     request
+}
+
+/// Horas previstas de um item. Devolve o novo valor, se mudou.
+fn item_hours(ui: &mut Ui, subject: &str, item: &Item) -> Option<u32> {
+    let id = ui.id().with(("horas", subject, &item.texto));
+    let size = vec2(56.0, 26.0);
+    let empty = t!("horas", "hours");
+    let (response, hours) = hours_field(ui, id, item.horas, MAX_ITEM_HOURS, size, empty);
+    response.on_hover_text(t!(
+        "Horas previstas (opcional). Entram na soma da matéria.",
+        "Planned hours (optional). They count toward the subject's total."
+    ));
+    (hours != item.horas).then_some(hours)
 }

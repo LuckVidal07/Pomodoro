@@ -100,6 +100,8 @@ pub enum Request {
     AddItem(String, String),
     CheckItem(String, String, bool),
     RemoveItem(String, String),
+    /// (matéria, item, horas)
+    SetItemHours(String, String, u32),
     SetGoal(Goal),
     /// Entram as que cabem no cronograma delas, semanal ou mensal.
     AddSlots(Vec<Slot>),
