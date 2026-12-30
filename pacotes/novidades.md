@@ -1,5 +1,11 @@
 ## Novidades
 
+**1.3.0**:
+
+- **Cronograma mensal** na Agenda: um calendário com sessões em datas certas, para
+  concursos e provas. Cada sessão tem matéria, duração e o conteúdo a estudar, e pode
+  se repetir até o fim do mês. O semanal continua separado, com o seu próprio conteúdo.
+
 **1.2.1**: ao trocar de grupo no Timer, a matéria volta para a última escolhida nele.
 A lista de matérias não abre mais cortada.
 
@@ -26,6 +32,12 @@ O instalador do Windows não tem assinatura paga, então o SmartScreen pode avis
 que o app não é conhecido: **Mais informações > Executar assim mesmo**.
 
 ## What's new
+
+**1.3.0**:
+
+- **Monthly schedule** in the Schedule tab: a calendar with dated sessions, made for
+  exams. Each session has a subject, a length and what to study, and can repeat until
+  the end of the month. The weekly schedule stays separate.
 
 **1.2.1**: switching groups in the Timer returns to the last subject picked there. The
 subject list no longer opens cut off.

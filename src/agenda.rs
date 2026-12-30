@@ -1,8 +1,10 @@
-//! Cronograma semanal: horários fixos de estudo por matéria.
+//! Os dois cronogramas: o semanal, com horários que se repetem, e o mensal, com
+//! sessões em datas certas.
 
-use chrono::{Datelike, Duration, NaiveDateTime, NaiveTime};
+use chrono::{Datelike, Days, Duration, Months, NaiveDate, NaiveDateTime, NaiveTime, Weekday};
 use serde::{Deserialize, Serialize};
 
+use crate::config::{clean_subject, shorten};
 use crate::history::format_duration;
 
 pub const WEEKDAYS: [&str; 7] = ["seg", "ter", "qua", "qui", "sex", "sáb", "dom"];
@@ -12,18 +14,48 @@ pub fn weekday_name(day: usize) -> &'static str {
     crate::i18n::pick((WEEKDAYS[day], english[day]))
 }
 
+/// "15 de janeiro".
+pub fn date_text(date: NaiveDate) -> String {
+    let (day, month) = (date.day(), month_name(date));
+    tf!("{day} de {month}", "{month} {day}")
+}
+
+pub fn month_name(date: NaiveDate) -> &'static str {
+    crate::i18n::pick(MONTHS[date.month0() as usize])
+}
+
+const MONTHS: [crate::i18n::Text; 12] = [
+    ("janeiro", "January"),
+    ("fevereiro", "February"),
+    ("março", "March"),
+    ("abril", "April"),
+    ("maio", "May"),
+    ("junho", "June"),
+    ("julho", "July"),
+    ("agosto", "August"),
+    ("setembro", "September"),
+    ("outubro", "October"),
+    ("novembro", "November"),
+    ("dezembro", "December"),
+];
+
 const DAY: u32 = 24 * 60;
+/// Em caracteres.
+const MAX_CONTENT: usize = 200;
 /// Depois disso o aviso perde o sentido, por exemplo ao ligar o PC mais tarde.
 const MAX_DELAY: Duration = Duration::minutes(10);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Slot {
-    /// "seg" a "dom".
+    /// "seg" a "dom" no semanal, "2027-01-15" no mensal.
     pub dia: String,
     /// "HH:MM".
     pub inicio: String,
     pub minutos: u32,
     pub materia: String,
+    /// O que estudar nesta sessão. Só o mensal usa.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub conteudo: String,
 }
 
 impl Slot {
@@ -33,7 +65,51 @@ impl Slot {
             inicio: format_time(start),
             minutos: minutes,
             materia: subject.into(),
+            conteudo: String::new(),
         }
+    }
+
+    /// Sessão do cronograma mensal.
+    pub fn on(date: NaiveDate, start: u32, minutes: u32, subject: &str, content: &str) -> Self {
+        Self {
+            dia: date.to_string(),
+            conteudo: content.into(),
+            ..Self::new(0, start, minutes, subject)
+        }
+    }
+
+    /// Arruma textos digitados à mão no arquivo de ajustes.
+    pub fn clean(&mut self) {
+        self.materia = clean_subject(&self.materia);
+        let content = clean_subject(&self.conteudo);
+        self.conteudo = content.chars().take(MAX_CONTENT).collect();
+        if let Some(date) = self.date() {
+            self.dia = date.to_string();
+        }
+    }
+
+    /// A data de uma sessão do mensal.
+    pub fn date(&self) -> Option<NaiveDate> {
+        self.dia.parse().ok()
+    }
+
+    pub fn is_monthly(&self) -> bool {
+        self.date().is_some()
+    }
+
+    pub fn falls_on(&self, date: NaiveDate) -> bool {
+        match self.day() {
+            Some(day) => day == date.weekday().num_days_from_monday() as usize,
+            None => self.date() == Some(date),
+        }
+    }
+
+    /// "Direito: controle de constitucionalidade".
+    pub fn title(&self) -> String {
+        if self.conteudo.is_empty() {
+            return self.materia.clone();
+        }
+        format!("{}: {}", self.materia, self.conteudo)
     }
 
     /// 0 é segunda-feira.
@@ -51,7 +127,8 @@ impl Slot {
     }
 
     pub fn is_valid(&self) -> bool {
-        self.day().is_some() && self.minutos >= 5 && self.end().is_some_and(|end| end <= DAY)
+        let known_day = self.day().is_some() || self.is_monthly();
+        known_day && self.minutos >= 5 && self.end().is_some_and(|end| end <= DAY)
     }
 
     pub fn overlaps(&self, other: &Self) -> bool {
@@ -66,7 +143,67 @@ impl Slot {
 }
 
 pub fn sort(slots: &mut [Slot]) {
-    slots.sort_by_key(|s| (s.day(), s.start()));
+    slots.sort_by_key(|s| (s.day(), s.date(), s.start()));
+}
+
+/// Em que outros dias do mês a mesma sessão se repete.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Repeat {
+    Never,
+    Weekly,
+    Workdays,
+    Daily,
+}
+
+impl Repeat {
+    pub const ALL: [Repeat; 4] = [
+        Repeat::Never,
+        Repeat::Weekly,
+        Repeat::Workdays,
+        Repeat::Daily,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Repeat::Never => t!("Só neste dia", "This day only"),
+            Repeat::Weekly => t!(
+                "Toda semana, até o fim do mês",
+                "Every week until the end of the month"
+            ),
+            Repeat::Workdays => t!(
+                "De segunda a sexta, até o fim do mês",
+                "Monday to Friday until the end of the month"
+            ),
+            Repeat::Daily => t!(
+                "Todos os dias, até o fim do mês",
+                "Every day until the end of the month"
+            ),
+        }
+    }
+
+    /// A data escolhida sempre entra, mesmo se for um fim de semana.
+    pub fn dates(self, first: NaiveDate) -> Vec<NaiveDate> {
+        let rest = first.iter_days().skip(1);
+        let rest = rest.take_while(|d| (d.year(), d.month()) == (first.year(), first.month()));
+        let rest = rest.filter(|d| match self {
+            Repeat::Never => false,
+            Repeat::Weekly => d.weekday() == first.weekday(),
+            Repeat::Workdays => !matches!(d.weekday(), Weekday::Sat | Weekday::Sun),
+            Repeat::Daily => true,
+        });
+        std::iter::once(first).chain(rest).collect()
+    }
+}
+
+/// O primeiro dia do mês que está `months` à frente ou, se negativo, atrás.
+pub fn first_of_month(date: NaiveDate, months: i32) -> NaiveDate {
+    let first = date - Days::new(u64::from(date.day0()));
+    let distance = Months::new(months.unsigned_abs());
+    if months < 0 {
+        first - distance
+    } else {
+        first + distance
+    }
 }
 
 /// Horário de hoje e quantos segundos ainda faltam estudar nele.
@@ -128,7 +265,7 @@ pub fn lines(plan: &[Planned], minute: u32) -> Vec<String> {
     plan.iter()
         .map(|p| {
             let time = p.slot.time_text();
-            let subject = &p.slot.materia;
+            let subject = shorten(&p.slot.title(), 60);
             match p.status(minute) {
                 Status::Done => format!("{}: {time}, {subject}", Status::Done.label()),
                 // Só um horário é "o próximo".
@@ -146,9 +283,9 @@ pub fn lines(plan: &[Planned], minute: u32) -> Vec<String> {
 
 /// Os horários de um dia. O tempo estudado nele preenche os horários de cada
 /// matéria em ordem, não importa a que horas o estudo aconteceu.
-pub fn plan(slots: &[Slot], day: usize, studied: &[(String, u64)]) -> Vec<Planned> {
+pub fn plan(slots: &[Slot], date: NaiveDate, studied: &[(String, u64)]) -> Vec<Planned> {
     let mut left = studied.to_vec();
-    let slots = slots.iter().filter(|s| s.day() == Some(day));
+    let slots = slots.iter().filter(|s| s.falls_on(date));
     slots
         .map(|slot| {
             let target = u64::from(slot.minutos) * 60;
@@ -178,13 +315,12 @@ pub fn current(plan: &[Planned], minute: u32) -> Option<&Planned> {
 
 /// Horários que começaram depois de `from` e até `now`.
 pub fn starting(slots: &[Slot], from: NaiveDateTime, now: NaiveDateTime) -> Vec<&Slot> {
-    let today = now.weekday().num_days_from_monday() as usize;
     let due = |slot: &&Slot| {
         let start = slot
             .start()
             .and_then(|m| NaiveTime::from_hms_opt(m / 60, m % 60, 0))
             .map(|time| now.date().and_time(time));
-        slot.day() == Some(today)
+        slot.falls_on(now.date())
             && start.is_some_and(|s| from < s && s <= now && now - s <= MAX_DELAY)
     };
     slots.iter().filter(due).collect()
@@ -210,7 +346,47 @@ pub fn parse_time(text: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::NaiveDate;
+
+    /// 2 de março de 2026 é uma segunda-feira.
+    fn march(day: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 3, day).unwrap()
+    }
+
+    #[test]
+    fn sessoes_com_data_valem_so_nela() {
+        let slot = Slot::on(march(9), 600, 120, "A", "cap. 1");
+        assert!(slot.is_valid() && slot.is_monthly());
+        assert!(slot.falls_on(march(9)) && !slot.falls_on(march(2)));
+        assert!(Slot::new(0, 600, 60, "A").falls_on(march(9)));
+        let slots = [slot];
+        assert_eq!(plan(&slots, march(9), &[])[0].missing, 7200);
+        assert!(plan(&slots, march(16), &[]).is_empty());
+        assert!(lines(&plan(&slots, march(9), &[]), 0)[0].contains("A: cap. 1"));
+        let mut slot = Slot::on(march(9), 600, 60, " A ", " x  y ");
+        slot.dia = "2026-3-9".into();
+        slot.clean();
+        assert_eq!(slot, Slot::on(march(9), 600, 60, "A", "x y"));
+    }
+
+    #[test]
+    fn repete_ate_o_fim_do_mes() {
+        let days = |repeat: Repeat, day| -> Vec<u32> {
+            let dates = repeat.dates(march(day));
+            dates.iter().map(|d| d.day()).collect()
+        };
+        assert_eq!(days(Repeat::Never, 28), [28]);
+        assert_eq!(days(Repeat::Weekly, 10), [10, 17, 24, 31]);
+        assert_eq!(days(Repeat::Workdays, 28), [28, 30, 31]);
+        assert_eq!(days(Repeat::Daily, 29), [29, 30, 31]);
+    }
+
+    #[test]
+    fn anda_entre_os_meses() {
+        let first = |months| first_of_month(march(31), months).to_string();
+        assert_eq!(first(0), "2026-03-01");
+        assert_eq!(first(-1), "2026-02-01");
+        assert_eq!(first(10), "2027-01-01");
+    }
 
     #[test]
     fn le_e_escreve_horarios() {
@@ -253,7 +429,7 @@ mod tests {
         ];
         let subject = |studied: &[(&str, u64)], minute| {
             let studied: Vec<_> = studied.iter().map(|(n, s)| (n.to_string(), *s)).collect();
-            let plan = plan(&slots, 0, &studied);
+            let plan = plan(&slots, march(2), &studied);
             current(&plan, minute).map(|p| (p.slot.inicio.clone(), p.missing))
         };
         let at = |start: &str, missing| Some((start.to_string(), missing));
@@ -274,7 +450,7 @@ mod tests {
             Slot::new(0, 720, 60, "C"),
             Slot::new(0, 900, 60, "D"),
         ];
-        let plan = plan(&slots, 0, &[("A".into(), 3600), ("C".into(), 1199)]);
+        let plan = plan(&slots, march(2), &[("A".into(), 3600), ("C".into(), 1199)]);
         assert_eq!(
             lines(&plan, 740),
             [
@@ -290,13 +466,7 @@ mod tests {
 
     #[test]
     fn avisa_uma_vez_e_so_no_horario() {
-        // 2 de março de 2026 é uma segunda-feira.
-        let at = |day, hour, minute| {
-            NaiveDate::from_ymd_opt(2026, 3, day)
-                .unwrap()
-                .and_hms_opt(hour, minute, 0)
-                .unwrap()
-        };
+        let at = |day, hour, minute| march(day).and_hms_opt(hour, minute, 0).unwrap();
         let slots = [Slot::new(0, 600, 60, "A")];
         let count = |from, now| starting(&slots, from, now).len();
         assert_eq!(count(at(2, 9, 59), at(2, 10, 0)), 1);

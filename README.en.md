@@ -65,7 +65,8 @@ Colors follow the KDE or Windows color scheme, light or dark.
   them when you pick a preset.
 - **Descriptions**: optionally note what to study in each subject. The text shows
   up in the Timer and in the reminder.
-- **Schedule**: plan your week and get a reminder at each time slot. In **Follow
+- **Schedule**: plan your week, or a whole month with dated sessions and their
+  content, and get a reminder at each time slot. In **Follow
   schedule** mode, the subject changes by itself.
 - **Streak**: each day with at least 1 minute of focus counts. Every 7 days in a
   row earn a freeze (up to 2), used automatically on a day without study.

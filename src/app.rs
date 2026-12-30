@@ -11,7 +11,7 @@ use chrono::{Datelike, Days, Local, NaiveDate, NaiveDateTime, Timelike};
 use crate::achievements;
 use crate::agenda::{self, Planned, Slot, weekday_name};
 use crate::backup::Backup;
-use crate::config::{Config, Goal, MAX_GOAL_HOURS, PRESETS, clean_subject};
+use crate::config::{Config, Goal, MAX_GOAL_HOURS, PRESETS, clean_subject, shorten};
 use crate::history::{History, Record, format_duration};
 use crate::i18n::{self, Language, pick};
 use crate::icon::{self, Glyph, Look};
@@ -134,14 +134,16 @@ impl App {
         if !self.config.aviso_agenda {
             return;
         }
-        for slot in agenda::starting(&self.config.cronograma, from, now) {
+        for slot in agenda::starting(self.config.agenda(), from, now) {
             let title = tf!("Hora de estudar {}", "Time to study {}", slot.materia);
             let mut body = tf!(
                 "Na sua agenda: {}.",
                 "On your schedule: {}.",
                 slot.time_text()
             );
-            if let Some(note) = self.config.note_of(&slot.materia) {
+            // O conteúdo da sessão diz mais que a descrição da matéria.
+            let note = Some(slot.conteudo.as_str()).filter(|c| !c.is_empty());
+            if let Some(note) = note.or_else(|| self.config.note_of(&slot.materia)) {
                 body += &format!("\n{}", escape_markup(&shorten(note, 120)));
             }
             if self.config.som {
@@ -287,9 +289,16 @@ impl App {
                 self.save_config();
             }
             Request::SetGoal(goal) => self.set_goal(goal),
-            Request::AddSlot(slot) => self.add_slot(slot),
-            Request::RemoveSlot(slot) => {
-                self.config.cronograma.retain(|s| *s != slot);
+            Request::AddSlots(slots) => self.add_slots(slots),
+            Request::RemoveSlots(slots) => {
+                for monthly in [false, true] {
+                    let own = self.config.agenda_mut(monthly);
+                    own.retain(|s| !slots.contains(s));
+                }
+                self.save_config();
+            }
+            Request::UseMonthly(monthly) => {
+                self.config.agenda_mensal = monthly;
                 self.save_config();
             }
             Request::SetConfig(config) => self.set_options(*config),
@@ -519,7 +528,7 @@ impl App {
                 added.map_err(|e| e.to_string())?,
                 backup.materias,
                 backup.metas,
-                backup.cronograma,
+                [backup.cronograma, backup.cronograma_mensal].concat(),
                 backup.grupos,
                 backup.descricoes,
                 backup.checklists,
@@ -553,16 +562,10 @@ impl App {
             }
         }
         let new_goals = current.len() - before;
-        let current = &mut self.config.cronograma;
-        let before = current.len();
-        for slot in slots {
-            let free = !current.iter().any(|s| s.overlaps(&slot));
-            if free && self.config.materias.contains(&slot.materia) {
-                current.push(slot);
-            }
-        }
-        let new_slots = current.len() - before;
-        agenda::sort(current);
+        let new_slots = slots
+            .into_iter()
+            .filter(|slot| self.config.add_slot(slot.clone()))
+            .count();
         // Só entram em grupos as matérias que aqui ainda não têm um.
         let (before, old_groups) = (self.config.grupos.len(), self.config.grupos.clone());
         for group in groups {
@@ -742,16 +745,15 @@ impl App {
     /// Os horários de hoje e o minuto atual do dia.
     fn day_plan(&self) -> (Vec<Planned>, u32) {
         let now = Local::now();
-        let day = now.weekday().num_days_from_monday() as usize;
         let today = now.date_naive();
         let studied = self.history.summary(today, today).by_subject;
-        let plan = agenda::plan(&self.config.cronograma, day, &studied);
+        let plan = agenda::plan(self.config.agenda(), today, &studied);
         (plan, now.hour() * 60 + now.minute())
     }
 
     /// O que dizer quando não há horário para seguir hoje.
     fn empty_agenda_text(&self) -> &'static str {
-        if self.config.cronograma.is_empty() {
+        if self.config.agenda().is_empty() {
             t!("Sua agenda está vazia", "Your schedule is empty")
         } else {
             t!("Nada na agenda de hoje", "Nothing scheduled today")
@@ -819,17 +821,20 @@ impl App {
         self.config.set_note(name, "");
         self.config.checklists.retain(|c| c.materia != name);
         self.config.cronograma.retain(|s| s.materia != name);
+        self.config.cronograma_mensal.retain(|s| s.materia != name);
         self.save_config();
     }
 
-    fn add_slot(&mut self, slot: Slot) {
-        let slots = &mut self.config.cronograma;
-        let free = !slots.iter().any(|s| s.overlaps(&slot));
-        if free && slot.is_valid() && self.config.materias.contains(&slot.materia) {
-            slots.push(slot);
-            agenda::sort(slots);
-            self.save_config();
+    fn add_slots(&mut self, slots: Vec<Slot>) {
+        // Com a agenda em uso vazia, a que recebe sessões passa a valer.
+        let unused = self.config.agenda().is_empty();
+        for slot in slots {
+            let monthly = slot.is_monthly();
+            if self.config.add_slot(slot) && unused {
+                self.config.agenda_mensal = monthly;
+            }
         }
+        self.save_config();
     }
 
     fn goals(&self) -> Vec<GoalProgress> {
@@ -883,6 +888,8 @@ impl App {
             grupos: self.config.grupos.clone(),
             metas: self.config.metas.clone(),
             cronograma: self.config.cronograma.clone(),
+            cronograma_mensal: self.config.cronograma_mensal.clone(),
+            agenda_mensal: self.config.agenda_mensal,
             ..new
         };
         if let Ok(new) = new.validated()
@@ -1442,15 +1449,6 @@ fn radio(label: &str) -> RadioItem {
     RadioItem {
         label: escape_label(label),
         ..Default::default()
-    }
-}
-
-/// O começo do texto, em uma linha.
-fn shorten(text: &str, max: usize) -> String {
-    let line = clean_subject(text);
-    match line.char_indices().nth(max) {
-        Some((end, _)) => format!("{}…", line[..end].trim_end()),
-        None => line,
     }
 }
 

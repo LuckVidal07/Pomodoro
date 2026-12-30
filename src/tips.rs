@@ -1,8 +1,12 @@
 //! Dicas de estudo: algumas fixas e outras tiradas dos dados do usuário.
 
+use chrono::Local;
+
+use crate::agenda::Slot;
 use crate::history::format_duration;
 use crate::i18n::Text;
 use crate::ipc::Snapshot;
+use crate::streak::monday_of;
 
 pub struct Tip {
     pub title: Text,
@@ -142,7 +146,13 @@ pub fn daily(day: usize) -> &'static Tip {
 /// Sugestões a partir das metas, da agenda e do que foi estudado.
 pub fn personal(s: &Snapshot) -> Vec<String> {
     let mut tips = Vec::new();
-    let slots = &s.config.cronograma;
+    // Do mensal, só conta a semana em curso.
+    let monday = monday_of(Local::now().date_naive());
+    let this_week = |slot: &&Slot| {
+        slot.date()
+            .is_none_or(|d| (0..7).contains(&(d - monday).num_days()))
+    };
+    let slots: Vec<&Slot> = s.config.agenda().iter().filter(this_week).collect();
     let planned = |subject: &str| -> u64 {
         let slots = slots.iter().filter(|slot| slot.materia == subject);
         slots.map(|slot| u64::from(slot.minutos) * 60).sum()

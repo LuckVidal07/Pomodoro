@@ -209,7 +209,7 @@ impl Window {
         let today = weekday();
         Self {
             today,
-            slot: agenda::Draft::new(today),
+            slot: agenda::Draft::new(today, state.config.agenda_mensal),
             tip_offset: 0,
             draft: state.config.clone(),
             state,
@@ -494,7 +494,10 @@ impl Window {
         let config = &self.state.config;
         let subject = &config.materia_atual;
         let shown = config.seguir_agenda || config.in_filter(subject);
-        let Some(note) = config.note_of(subject).filter(|_| shown) else {
+        // Seguindo a agenda, o conteúdo da sessão vem antes da descrição.
+        let content = self.followed_content();
+        let note = content.or_else(|| config.note_of(subject));
+        let Some(note) = note.filter(|_| shown) else {
             return;
         };
         // Em janelas baixas fica em uma linha, para os botões caberem.
@@ -509,6 +512,10 @@ impl Window {
         job.halign = Align::Center;
         let label = egui::Label::new(job).sense(Sense::click());
         if hand(ui.add(label)).on_hover_text(note).clicked() {
+            if content.is_some() {
+                self.tab = Tab::Agenda;
+                return;
+            }
             self.note = Some((subject.clone(), note.into()));
             self.tab = Tab::Settings;
         }
@@ -2095,7 +2102,7 @@ mod tests {
         h.get_by_label("Adicionar").click();
         h.run();
         let slot = Slot::new(2, 19 * 60, 60, "Estudo");
-        assert_eq!(*sent.borrow(), [Request::AddSlot(slot.clone())]);
+        assert_eq!(*sent.borrow(), [Request::AddSlots(vec![slot.clone()])]);
 
         let mut state = snapshot();
         state.config.cronograma = vec![slot.clone()];
@@ -2107,7 +2114,70 @@ mod tests {
         h.run();
         h.get_by_label("Remover").click();
         h.run();
-        assert_eq!(sent.borrow()[1..], [Request::RemoveSlot(slot)]);
+        assert_eq!(sent.borrow()[1..], [Request::RemoveSlots(vec![slot])]);
+    }
+
+    #[test]
+    fn agenda_mensal_tem_o_seu_conteudo() {
+        let (mut h, sent, tx) = window(Tab::Agenda);
+        let mut state = snapshot();
+        state.config.cronograma = vec![Slot::new(0, 480, 60, "Projeto")];
+        tx.send(state.clone()).unwrap();
+        h.run();
+        h.get_by_label("1h por semana");
+        h.get_by_label("Mensal").click();
+        h.run();
+        assert!(h.query_by_label("1h por semana").is_none());
+        h.get_by_label("Usar esta").click();
+        h.run();
+        assert_eq!(*sent.borrow(), [Request::UseMonthly(true)]);
+        sent.borrow_mut().clear();
+        // 2 de março de 2026 é uma segunda-feira.
+        let date = |day| chrono::NaiveDate::from_ymd_opt(2026, 3, day).unwrap();
+        h.state_mut().slot.date = date(1);
+        h.run();
+        h.get_by_label("Março 2026");
+        h.get_by_label("16 de março").click();
+        h.run();
+        h.state_mut().slot.content = "Edital".into();
+        h.state_mut().slot.repeat = crate::agenda::Repeat::Weekly;
+        h.run();
+        h.get_by_label("Adicionar").click();
+        h.run();
+        let session = |day| Slot::on(date(day), 19 * 60, 60, "Estudo", "Edital");
+        let sessions: Vec<Slot> = [16, 23, 30].map(session).into();
+        assert_eq!(*sent.borrow(), [Request::AddSlots(sessions.clone())]);
+        sent.borrow_mut().clear();
+        state.config.cronograma_mensal = sessions.clone();
+        tx.send(state).unwrap();
+        h.run();
+        h.get_by_label("Edital");
+        h.get_by_label("3h em março");
+        h.get_by_label("Limpar").click();
+        h.run();
+        assert!(sent.borrow().is_empty(), "pede confirmação");
+        h.get_by_label("Remover 3?").click();
+        h.run();
+        assert_eq!(*sent.borrow(), [Request::RemoveSlots(sessions)]);
+    }
+
+    #[test]
+    fn timer_mostra_o_conteudo_da_sessao() {
+        let (mut h, _sent, tx) = window(Tab::Timer);
+        let mut state = snapshot();
+        let today = Local::now().date_naive();
+        state.config.seguir_agenda = true;
+        state.config.cronograma_mensal = vec![Slot::on(today, 0, 1440, "Estudo", "Edital")];
+        tx.send(state.clone()).unwrap();
+        h.run();
+        h.get_by_label("Nada na agenda de hoje");
+        state.config.agenda_mensal = true;
+        tx.send(state).unwrap();
+        h.run();
+        h.get_by_label("Agora: 00:00 às 24:00, faltam 24h");
+        h.get_by_label("Edital").click();
+        h.run();
+        assert_eq!(h.state().tab, Tab::Agenda);
     }
 
     #[test]

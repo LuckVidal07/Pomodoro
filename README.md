@@ -99,7 +99,14 @@ fica pequeno: ao chegar a 256 KB, vira `registro.antigo.log` e começa outro.
 
 ## Agenda
 
-Monte o cronograma da semana com dia, horário, duração e matéria. No começo de
+Há dois cronogramas, cada um com o seu conteúdo:
+
+- **Semanal**: horários que se repetem toda semana, com duração e matéria.
+- **Mensal**: um calendário com sessões em datas certas, bom para se preparar para um
+  concurso ou uma prova. Cada sessão pode dizer o conteúdo a estudar e se repetir
+  até o fim do mês.
+
+O Timer, os avisos e a bandeja seguem um deles: troque com **Usar esta**. No começo de
 cada horário, um aviso traz o botão "Começar", que já inicia o foco da matéria.
 Ele só chega com o app aberto e pode ser desligado nos Ajustes.
 

@@ -56,7 +56,7 @@ Send @(
     @{ AddSubject = 'Violão' }, @{ AddSubject = 'Canto' }, @{ AddGroup = 'Música' },
     @{ SetGroup = @('Violão', 'Música') }, @{ SetGroup = @('Canto', 'Música') },
     @{ SetNote = @('Violão', 'Escala de dó maior') },
-    @{ AddSlot = @{ dia = $day; inicio = $soon.ToString('HH:mm'); minutos = 30; materia = 'Violão' } }
+    @{ AddSlots = @(@{ dia = $day; inicio = $soon.ToString('HH:mm'); minutos = 30; materia = 'Violão' }) }
 )
 $config = Get-Content -Raw -Encoding utf8 "$env:APPDATA\pomodoro\config.toml"
 Check 'grupos gravados' ($config -match 'nome = "Música"\s+materias = \["Violão", "Canto"\]')

@@ -101,8 +101,11 @@ pub enum Request {
     CheckItem(String, String, bool),
     RemoveItem(String, String),
     SetGoal(Goal),
-    AddSlot(Slot),
-    RemoveSlot(Slot),
+    /// Entram as que cabem no cronograma delas, semanal ou mensal.
+    AddSlots(Vec<Slot>),
+    RemoveSlots(Vec<Slot>),
+    /// Seguir o cronograma mensal ou, se falso, o semanal.
+    UseMonthly(bool),
     SetConfig(Box<Config>),
     SetAutostart(bool),
     OpenHistory,

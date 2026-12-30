@@ -107,6 +107,10 @@ pub struct Config {
     pub grupos: Vec<Group>,
     pub metas: Vec<Goal>,
     pub cronograma: Vec<Slot>,
+    /// Sessões em datas certas, separadas dos horários da semana.
+    pub cronograma_mensal: Vec<Slot>,
+    /// Qual dos dois o Timer, os avisos e a bandeja seguem.
+    pub agenda_mensal: bool,
 }
 
 impl Default for Config {
@@ -134,6 +138,8 @@ impl Default for Config {
             idioma: Language::Auto,
             seguir_agenda: false,
             cronograma: Vec::new(),
+            cronograma_mensal: Vec::new(),
+            agenda_mensal: false,
         }
     }
 }
@@ -256,21 +262,24 @@ impl Config {
         config
             .conquistas_removidas
             .retain(|s| !subjects.contains(s));
-        for slot in &mut config.cronograma {
-            slot.materia = clean_subject(&slot.materia);
-            if !slot.is_valid() {
-                return Err(tf!(
-                    "horário inválido no cronograma: {} {} ({})",
-                    "invalid time slot in the schedule: {} {} ({})",
-                    slot.dia,
-                    slot.inicio,
-                    slot.materia
-                ));
+        let subjects = config.materias.clone();
+        for monthly in [false, true] {
+            let slots = config.agenda_mut(monthly);
+            for slot in &mut *slots {
+                slot.clean();
+                if !slot.is_valid() || slot.is_monthly() != monthly {
+                    return Err(tf!(
+                        "horário inválido no cronograma: {} {} ({})",
+                        "invalid time slot in the schedule: {} {} ({})",
+                        slot.dia,
+                        slot.inicio,
+                        slot.materia
+                    ));
+                }
             }
+            slots.retain(|s| subjects.contains(&s.materia));
+            agenda::sort(slots);
         }
-        let subjects = &config.materias;
-        config.cronograma.retain(|s| subjects.contains(&s.materia));
-        agenda::sort(&mut config.cronograma);
         Ok(config)
     }
 
@@ -314,6 +323,40 @@ impl Config {
             sections.retain(|(group, _)| *group == Some(&self.filtro_grupo));
         }
         sections
+    }
+
+    pub fn agenda_of(&self, monthly: bool) -> &[Slot] {
+        if monthly {
+            &self.cronograma_mensal
+        } else {
+            &self.cronograma
+        }
+    }
+
+    pub fn agenda_mut(&mut self, monthly: bool) -> &mut Vec<Slot> {
+        if monthly {
+            &mut self.cronograma_mensal
+        } else {
+            &mut self.cronograma
+        }
+    }
+
+    /// A agenda em uso.
+    pub fn agenda(&self) -> &[Slot] {
+        self.agenda_of(self.agenda_mensal)
+    }
+
+    /// Guarda no cronograma certo, se a sessão cabe nele.
+    pub fn add_slot(&mut self, slot: Slot) -> bool {
+        let known = self.materias.contains(&slot.materia);
+        let slots = self.agenda_mut(slot.is_monthly());
+        let free = !slots.iter().any(|s| s.overlaps(&slot));
+        let fits = known && free && slot.is_valid();
+        if fits {
+            slots.push(slot);
+            agenda::sort(slots);
+        }
+        fits
     }
 
     /// Se a matéria aparece com o filtro atual.
@@ -507,19 +550,22 @@ impl Config {
                 )
             })
             .collect();
-        let slots: String = self
-            .cronograma
-            .iter()
-            .map(|s| {
+        let slots = |table: &str, slots: &[Slot]| -> String {
+            let slots = slots.iter().map(|s| {
+                let content = match s.conteudo.as_str() {
+                    "" => String::new(),
+                    text => format!("conteudo = {}\n", quote(text)),
+                };
                 format!(
-                    "\n[[cronograma]]\ndia = {}\ninicio = {}\nminutos = {}\nmateria = {}\n",
+                    "\n[[{table}]]\ndia = {}\ninicio = {}\nminutos = {}\nmateria = {}\n{content}",
                     quote(&s.dia),
                     quote(&s.inicio),
                     s.minutos,
                     quote(&s.materia)
                 )
-            })
-            .collect();
+            });
+            slots.collect()
+        };
         format!(
             "# Pomodoro. As mudanças são aplicadas assim que você salva.\n\
              # O app regrava este arquivo: comentários seus serão perdidos.\n\n\
@@ -545,7 +591,9 @@ impl Config {
              # Idioma / Language: \"auto\", \"pt\", \"en\"\n\
              idioma = \"{}\"\n\
              # Escolher a matéria pelo cronograma do dia\n\
-             seguir_agenda = {}\n\n\
+             seguir_agenda = {}\n\
+             # Seguir o cronograma mensal no lugar do semanal\n\
+             agenda_mensal = {}\n\n\
              materia_atual = {}\n\
              materias = [\n{}]\n\n\
              # Matérias tiradas da tela de conquistas (o histórico fica)\n\
@@ -556,7 +604,8 @@ impl Config {
              # Itens a estudar em cada matéria (opcional)\n{}\n\
              # Grupos de matérias. Cada matéria fica em um grupo só\n{}\n\
              # Horas a estudar de cada matéria, por semana ou no total\n{}\n\
-             # Cronograma: dia de \"seg\" a \"dom\"\n{}",
+             # Cronograma semanal: dia de \"seg\" a \"dom\"\n{}\n\
+             # Cronograma mensal: dia como \"2027-01-15\"\n{}",
             self.foco_min,
             self.pausa_curta_min,
             self.pausa_longa_min,
@@ -570,6 +619,7 @@ impl Config {
             self.aviso_agenda,
             self.idioma.code(),
             self.seguir_agenda,
+            self.agenda_mensal,
             quote(&self.materia_atual),
             subjects,
             removed.join(", "),
@@ -578,7 +628,8 @@ impl Config {
             checklists,
             groups,
             goals,
-            slots,
+            slots("cronograma", &self.cronograma),
+            slots("cronograma_mensal", &self.cronograma_mensal),
         )
     }
 
@@ -590,6 +641,15 @@ impl Config {
             long_break: minutes(self.pausa_longa_min),
             cycle: self.focos_por_ciclo,
         }
+    }
+}
+
+/// O começo do texto, em uma linha.
+pub fn shorten(text: &str, max: usize) -> String {
+    let line = clean_subject(text);
+    match line.char_indices().nth(max) {
+        Some((end, _)) => format!("{}…", line[..end].trim_end()),
+        None => line,
     }
 }
 
@@ -643,6 +703,14 @@ mod tests {
                 por_semana: true,
             }],
             cronograma: vec![Slot::new(5, 480, 90, "Física")],
+            cronograma_mensal: vec![Slot::on(
+                "2027-01-15".parse().unwrap(),
+                480,
+                300,
+                "Física",
+                "Óptica \"cap. 3\"",
+            )],
+            agenda_mensal: true,
             conquistas_removidas: vec!["Antiga \"1\"".into(), "Outra".into()],
             ..Config::default()
         };
@@ -666,6 +734,25 @@ mod tests {
         // Fora do grupo, ela deixa de valer.
         config.set_group("B", None);
         assert_eq!(config.last_of("G"), None);
+    }
+
+    #[test]
+    fn cada_cronograma_guarda_o_seu() {
+        let mut config = Config::default();
+        let date = "2027-01-15".parse().unwrap();
+        let session = Slot::on(date, 480, 240, "Leitura", "Edital");
+        assert!(config.add_slot(Slot::new(4, 480, 60, "Estudo")));
+        assert!(
+            config.add_slot(session.clone()),
+            "não conflita com a semana"
+        );
+        assert!(!config.add_slot(session), "repetida");
+        assert_eq!(config.agenda()[0].materia, "Estudo");
+        config.agenda_mensal = true;
+        assert_eq!(config.agenda()[0].materia, "Leitura");
+        let wrong = "[[cronograma]]\ndia = '2027-01-15'\ninicio = '19:00'\nminutos = 60\nmateria = 'Estudo'";
+        assert!(Config::parse(wrong).is_err());
+        assert!(Config::parse(&wrong.replace("cronograma", "cronograma_mensal")).is_ok());
     }
 
     #[test]

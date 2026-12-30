@@ -26,6 +26,8 @@ pub struct Backup {
     #[serde(default)]
     pub cronograma: Vec<Slot>,
     #[serde(default)]
+    pub cronograma_mensal: Vec<Slot>,
+    #[serde(default)]
     pub grupos: Vec<Group>,
     #[serde(default)]
     pub descricoes: Vec<Note>,
@@ -41,6 +43,7 @@ impl Backup {
             registros,
             metas: config.metas,
             cronograma: config.cronograma,
+            cronograma_mensal: config.cronograma_mensal,
             grupos: config.grupos,
             descricoes: config.descricoes,
             checklists: config.checklists,
@@ -105,9 +108,11 @@ impl Backup {
                 ));
             }
         }
-        for slot in &mut backup.cronograma {
-            slot.materia = clean_subject(&slot.materia);
-            if !slot.is_valid() {
+        let weekly = backup.cronograma.iter_mut().map(|s| (s, false));
+        let monthly = backup.cronograma_mensal.iter_mut().map(|s| (s, true));
+        for (slot, monthly) in weekly.chain(monthly) {
+            slot.clean();
+            if !slot.is_valid() || slot.is_monthly() != monthly {
                 return Err(tf!(
                     "um horário de {} é inválido",
                     "a time slot for {} is invalid",
