@@ -3,7 +3,6 @@ name = "pomodoro"
 version = "1.4.1"
 authors = ["Lucas Renan Cardoso Vidal"]
 edition = "2024"
-license = "MIT"
 rust-version = "1.89"
 description = "Pomodoro com janela e ícone na bandeja, com registro de estudo por matéria"
 

@@ -8,7 +8,6 @@ description: |
   Pomodoro timer with a window and a tray icon that tracks study time by subject.
   Timer de estudo com janela e ícone na bandeja, em português e inglês.
 homepage: https://github.com/LuckVidal07/Pomodoro
-license: MIT
 contents:
   - src: target/release/pomodoro
     dst: /usr/bin/pomodoro
@@ -16,8 +15,6 @@ contents:
     dst: /usr/share/applications/pomodoro.desktop
   - src: pomodoro-chama.svg
     dst: /usr/share/icons/hicolor/scalable/apps/pomodoro-chama.svg
-  - src: LICENSE
-    dst: /usr/share/licenses/pomodoro/LICENSE
 overrides:
   deb:
     depends: [libc6, libgcc-s1, libegl1, libxkbcommon0, libwayland-client0, libwayland-egl1, fontconfig, xdg-utils]

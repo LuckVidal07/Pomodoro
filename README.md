@@ -6,7 +6,7 @@
 
 **O timer de estudos que fica na bandeja e segue o seu cronograma.**
 
-Windows e Linux · Português e inglês · Gratuito e de código aberto, feito em Rust
+Windows e Linux · Português e inglês · Gratuito, feito em Rust
 
 [**Baixar**](https://github.com/LuckVidal07/Pomodoro/releases/latest) · [**Montar o cronograma com IA**](docs/cronograma-com-ia.md) · [English](README.en.md)
 
@@ -228,10 +228,6 @@ Saia do app e apague:
 ## Autor
 
 Lucas Renan Cardoso Vidal
-
-## Licença
-
-[MIT](LICENSE): pode usar, modificar e distribuir, mantendo o aviso de autoria.
 
 ## Organização do código
 

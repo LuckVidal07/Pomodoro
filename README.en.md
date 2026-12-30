@@ -6,7 +6,7 @@
 
 **The study timer that lives in your tray and follows your schedule.**
 
-Windows and Linux · English and Portuguese · Free and open source, written in Rust
+Windows and Linux · English and Portuguese · Free, written in Rust
 
 [**Download**](https://github.com/LuckVidal07/Pomodoro/releases/latest) · [**Build a schedule with AI**](docs/schedule-with-ai.md) · [Português](README.md)
 
@@ -146,7 +146,3 @@ If you installed with `./instalar.sh`, quit the app and delete:
 ## Author
 
 Lucas Renan Cardoso Vidal
-
-## License
-
-[MIT](LICENSE): use, modify and distribute it, keeping the copyright notice.
