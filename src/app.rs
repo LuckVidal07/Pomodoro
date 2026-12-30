@@ -783,7 +783,7 @@ impl App {
         if name != self.config.materia_atual {
             // O tempo até aqui pertence à matéria anterior.
             self.credit_partial(Instant::now());
-            self.config.materia_atual = name;
+            self.config.select(name);
             self.save_config();
         }
     }

@@ -101,8 +101,8 @@ const BUTTON_RADIUS: CornerRadius = CornerRadius::same(7);
 /// Largura máxima do conteúdo, para não esticar em janelas grandes.
 const MAX_WIDTH: f32 = 440.0;
 const TAB_FONT: f32 = 14.0;
-const PICKER_WIDTH: f32 = 240.0;
-const FILTER_WIDTH: f32 = 130.0;
+const PICKER_WIDTH: f32 = 270.0;
+const FILTER_WIDTH: f32 = 122.0;
 
 pub fn run(mut connection: Connection, mut tab: Tab) -> Result<(), Box<dyn Error>> {
     let send = connection.sender()?;
@@ -370,7 +370,14 @@ impl Window {
                 ui.horizontal(|ui| {
                     ui.add_space((ui.available_width() - width) / 2.0);
                     if let Some(group) = group_filter(ui, &self.state.config, FILTER_WIDTH) {
+                        // Volta à última matéria daquele grupo.
+                        let config = &self.state.config;
+                        let last = config.last_of(&group).cloned();
+                        let last = last.filter(|s| *s != config.materia_atual);
                         (self.send)(Request::FilterGroup(group));
+                        if let Some(subject) = last {
+                            (self.send)(Request::SelectSubject(subject));
+                        }
                     }
                     self.subject_picker(ui);
                 });
@@ -414,15 +421,16 @@ impl Window {
     }
 
     fn subject_picker(&mut self, ui: &mut Ui) {
-        let current = &self.state.config.materia_atual;
+        let config = &self.state.config;
+        let current = &config.materia_atual;
         let mut chosen = None;
-        ComboBox::from_id_salt("materia")
+        ComboBox::from_id_salt(subject_list_id("materia", config))
             .width(PICKER_WIDTH)
             .height(320.0)
             .truncate()
-            .selected_text(current)
+            .selected_text(picked_subject(config, current))
             .show_ui(ui, |ui| {
-                chosen = subject_choices(ui, &self.state.config, current);
+                chosen = subject_choices(ui, config, current);
             })
             .response
             .on_hover_text(t!("Matéria", "Subject"));
@@ -436,6 +444,16 @@ impl Window {
     fn subject_links(&mut self, ui: &mut Ui) {
         let config = &self.state.config;
         let subject = &config.materia_atual;
+        if !config.seguir_agenda && !config.in_filter(subject) {
+            // Nenhuma escolhida neste grupo: o tempo continua indo para a atual.
+            let text = tf!(
+                "Por enquanto, o foco conta para {subject}",
+                "For now, focus time counts toward {subject}"
+            );
+            let text = RichText::new(text).size(14.0).color(pal().muted);
+            ui.add(egui::Label::new(text).truncate());
+            return;
+        }
         let goal = match self.goal_of(subject) {
             Some(g) => tf!(
                 "{} de {}h {}",
@@ -473,8 +491,10 @@ impl Window {
 
     /// O que estudar na matéria escolhida, se o usuário escreveu algo.
     fn current_note(&mut self, ui: &mut Ui) {
-        let subject = &self.state.config.materia_atual;
-        let Some(note) = self.state.config.note_of(subject) else {
+        let config = &self.state.config;
+        let subject = &config.materia_atual;
+        let shown = config.seguir_agenda || config.in_filter(subject);
+        let Some(note) = config.note_of(subject).filter(|_| shown) else {
             return;
         };
         // Em janelas baixas fica em uma linha, para os botões caberem.
@@ -1231,6 +1251,22 @@ impl eframe::App for Window {
 
 // --- Peças visuais ---
 
+/// O egui guarda a altura de cada lista. Sem um nome por conteúdo, a de um grupo
+/// pequeno deixaria a do próximo com só duas linhas.
+fn subject_list_id(name: &'static str, config: &Config) -> egui::Id {
+    let shown: usize = config.filtered_subjects().iter().map(|s| s.1.len()).sum();
+    egui::Id::new((name, &config.filtro_grupo, shown))
+}
+
+/// A matéria, ou um convite para escolher se o filtro a esconde.
+fn picked_subject<'a>(config: &Config, subject: &'a str) -> &'a str {
+    if config.in_filter(subject) {
+        subject
+    } else {
+        t!("Escolha a matéria", "Choose a subject")
+    }
+}
+
 /// Escolha do grupo que filtra as matérias. Devolve o novo filtro, com um texto
 /// vazio para todas. Não aparece se não há grupos.
 fn group_filter(ui: &mut Ui, config: &Config, width: f32) -> Option<String> {
@@ -1240,7 +1276,7 @@ fn group_filter(ui: &mut Ui, config: &Config, width: f32) -> Option<String> {
     let all = t!("Todos", "All");
     let current = config.filtro_grupo.as_str();
     let mut chosen = None;
-    ComboBox::from_id_salt("filtro de grupo")
+    ComboBox::from_id_salt(("filtro de grupo", config.grupos.len()))
         .width(width)
         .height(320.0)
         .truncate()
@@ -2288,7 +2324,7 @@ mod tests {
         changed.config.set_filter("Música");
         tx.send(changed).unwrap();
         h.run();
-        h.get_by_value("Estudo").click();
+        h.get_by_value("Escolha a matéria").click();
         h.run();
         assert!(h.query_by_label("Projeto").is_none());
         h.get_by_label("Leitura").click();
@@ -2308,6 +2344,51 @@ mod tests {
             Request::SetGroup("Canto".into(), group),
         ];
         assert_eq!(*sent.borrow(), expected);
+    }
+
+    #[test]
+    fn trocar_de_grupo_volta_a_ultima_materia() {
+        let (mut h, sent, tx) = window(Tab::Timer);
+        let mut changed = snapshot();
+        changed.config.add_group("Letras");
+        changed.config.set_group("Leitura", Some("Letras"));
+        changed.config.add_group("Exatas");
+        for i in 0..12 {
+            let name = format!("Tema {i}");
+            changed.config.materias.push(name.clone());
+            changed.config.set_group(&name, Some("Exatas"));
+        }
+        changed.config.select("Leitura".into());
+        changed.config.select("Estudo".into());
+        tx.send(changed.clone()).unwrap();
+        h.run();
+        h.get_by_value("Todos").click();
+        h.run();
+        h.get_by_label("Letras").click();
+        h.run();
+        let filter = Request::FilterGroup("Letras".into());
+        let select = Request::SelectSubject("Leitura".into());
+        assert_eq!(*sent.borrow(), [filter, select]);
+        changed.config.set_filter("Letras");
+        changed.config.select("Leitura".into());
+        tx.send(changed.clone()).unwrap();
+        h.run();
+        h.get_by_value("Leitura").click();
+        h.run();
+        h.key_press(Key::Escape);
+        h.run();
+        // Sem uma última, o campo fica vazio e diz para onde vai o tempo.
+        changed.config.set_filter("Exatas");
+        tx.send(changed).unwrap();
+        h.run();
+        h.get_by_label("Por enquanto, o foco conta para Leitura");
+        let picker = h.get_by_value("Escolha a matéria");
+        let below = picker.rect().center_bottom() + vec2(0.0, 250.0);
+        picker.click();
+        h.run();
+        // A lista não herda a altura da do grupo anterior.
+        let layer = h.ctx.layer_id_at(below).unwrap();
+        assert_eq!(layer.order, egui::Order::Foreground);
     }
 
     #[test]

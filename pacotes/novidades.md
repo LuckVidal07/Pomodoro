@@ -1,5 +1,8 @@
 ## Novidades
 
+**1.2.1**: ao trocar de grupo no Timer, a matéria volta para a última escolhida nele.
+A lista de matérias não abre mais cortada.
+
 **1.2.0**:
 
 - **Checklist** em cada matéria: adicione os itens a estudar e marque os prontos, no
@@ -23,6 +26,9 @@ O instalador do Windows não tem assinatura paga, então o SmartScreen pode avis
 que o app não é conhecido: **Mais informações > Executar assim mesmo**.
 
 ## What's new
+
+**1.2.1**: switching groups in the Timer returns to the last subject picked there. The
+subject list no longer opens cut off.
 
 **1.2.0**:
 

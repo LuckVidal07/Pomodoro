@@ -42,6 +42,8 @@ pub fn editor(ui: &mut Ui, config: &Config, subject: &str, new: &mut String) -> 
     ScrollArea::vertical()
         .id_salt(("checklist", subject))
         .max_height(230.0)
+        // Sem isto, a lista não cresce quando chegam itens.
+        .min_scrolled_height(230.0)
         .show(ui, |ui| {
             for item in items {
                 ui.horizontal(|ui| {

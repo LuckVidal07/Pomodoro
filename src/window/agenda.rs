@@ -5,7 +5,10 @@ use eframe::egui::{
     Align, Button, ComboBox, DragValue, Label, Layout, RichText, ScrollArea, Ui, vec2,
 };
 
-use super::{BUTTON_RADIUS, Window, bold, card, group_filter, hand, heading, pal, subject_choices};
+use super::{
+    BUTTON_RADIUS, Window, bold, card, group_filter, hand, heading, pal, picked_subject,
+    subject_choices, subject_list_id,
+};
 use crate::agenda::{Planned, Slot, current, format_time, parse_time, plan, weekday_name};
 use crate::history::format_duration;
 use crate::ipc::{Request, Tab};
@@ -190,18 +193,21 @@ impl Window {
         let draft = &mut self.slot;
         // A matéria escolhida pode ter sido removida nesse meio-tempo.
         draft.subject = draft.subject.take().filter(|s| config.materias.contains(s));
+        if let Some(group) = group_filter(ui, config, ui.available_width()) {
+            if !group.is_empty() {
+                draft.subject = config.last_of(&group).cloned();
+            }
+            (self.send)(Request::FilterGroup(group));
+        }
         let mut subject = draft
             .subject
             .clone()
             .unwrap_or_else(|| config.materia_atual.clone());
-        if let Some(group) = group_filter(ui, config, ui.available_width()) {
-            (self.send)(Request::FilterGroup(group));
-        }
-        ComboBox::from_id_salt("materia do horario")
+        ComboBox::from_id_salt(subject_list_id("materia do horario", config))
             .width(ui.available_width())
             .height(320.0)
             .truncate()
-            .selected_text(&subject)
+            .selected_text(picked_subject(config, &subject))
             .show_ui(ui, |ui| {
                 if let Some(name) = subject_choices(ui, config, &subject) {
                     draft.subject = Some(name);
@@ -251,7 +257,8 @@ impl Window {
             let button = Button::new(t!("Adicionar", "Add"))
                 .corner_radius(BUTTON_RADIUS)
                 .min_size(vec2(0.0, 30.0));
-            if ui.add_enabled(problem.is_none(), button).clicked() {
+            let ready = problem.is_none() && config.in_filter(&subject);
+            if ui.add_enabled(ready, button).clicked() {
                 add = Some(slot);
             }
         });

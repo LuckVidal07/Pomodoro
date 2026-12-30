@@ -40,6 +40,9 @@ pub struct Group {
     pub nome: String,
     #[serde(default)]
     pub materias: Vec<String>,
+    /// A última escolhida, para voltar a ela ao abrir o grupo.
+    #[serde(default)]
+    pub ultima: String,
 }
 
 /// O que estudar em uma matéria, escrito pelo usuário.
@@ -210,6 +213,7 @@ impl Config {
             }
             groups.push(Group {
                 nome: name,
+                ultima: clean_subject(&group.ultima),
                 materias: members,
             });
         }
@@ -310,6 +314,28 @@ impl Config {
             sections.retain(|(group, _)| *group == Some(&self.filtro_grupo));
         }
         sections
+    }
+
+    /// Se a matéria aparece com o filtro atual.
+    pub fn in_filter(&self, subject: &str) -> bool {
+        self.filtro_grupo.is_empty() || self.group_of(subject) == Some(&self.filtro_grupo)
+    }
+
+    /// Troca a matéria atual e guarda a anterior como a última do grupo dela.
+    pub fn select(&mut self, subject: String) {
+        let previous = std::mem::replace(&mut self.materia_atual, subject);
+        for group in &mut self.grupos {
+            if group.materias.contains(&previous) {
+                group.ultima.clone_from(&previous);
+            }
+        }
+    }
+
+    /// A matéria do grupo escolhida por último, se ela ainda faz parte dele.
+    pub fn last_of(&self, group: &str) -> Option<&String> {
+        let group = self.grupos.iter().find(|g| g.nome == group)?;
+        let find = |name: &String| group.materias.iter().find(|s| *s == name);
+        find(&self.materia_atual).or_else(|| find(&group.ultima))
     }
 
     /// Um grupo que não existe mostra todas.
@@ -415,6 +441,7 @@ impl Config {
             self.grupos.push(Group {
                 nome,
                 materias: Vec::new(),
+                ultima: String::new(),
             });
         }
     }
@@ -464,7 +491,8 @@ impl Config {
             .map(|g| {
                 let members: Vec<_> = g.materias.iter().map(|s| quote(s)).collect();
                 let (name, members) = (quote(&g.nome), members.join(", "));
-                format!("\n[[grupos]]\nnome = {name}\nmaterias = [{members}]\n")
+                let last = quote(&g.ultima);
+                format!("\n[[grupos]]\nnome = {name}\nmaterias = [{members}]\nultima = {last}\n")
             })
             .collect();
         let goals: String = self
@@ -607,6 +635,7 @@ mod tests {
             grupos: vec![Group {
                 nome: "Exatas \"1\"".into(),
                 materias: vec!["Física".into()],
+                ultima: "Física".into(),
             }],
             metas: vec![Goal {
                 materia: "Lab. \"RLC\" \\ C:".into(),
@@ -618,6 +647,25 @@ mod tests {
             ..Config::default()
         };
         assert_eq!(Config::parse(&config.to_toml()).unwrap(), config);
+    }
+
+    #[test]
+    fn grupo_lembra_a_ultima_materia() {
+        let mut config = Config::parse(
+            "materias = ['A', 'B', 'C']\nmateria_atual = 'B'\n\
+             [[grupos]]\nnome = 'G'\nmaterias = ['A', 'B']\n\
+             [[grupos]]\nnome = 'H'\nmaterias = ['C']",
+        )
+        .unwrap();
+        assert_eq!(config.last_of("H"), None);
+        config.select("C".into());
+        assert_eq!(config.last_of("G").unwrap(), "B");
+        assert_eq!(config.last_of("H").unwrap(), "C");
+        config.set_filter("G");
+        assert!(config.in_filter("B") && !config.in_filter("C"));
+        // Fora do grupo, ela deixa de valer.
+        config.set_group("B", None);
+        assert_eq!(config.last_of("G"), None);
     }
 
     #[test]
