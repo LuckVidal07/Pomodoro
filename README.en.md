@@ -1,13 +1,56 @@
+<div align="center">
+
+<img src="pomodoro-chama.svg" width="96" alt="">
+
 # Pomodoro
 
-[Português](README.md)
+**The study timer that lives in your tray and follows your schedule.**
 
-A Pomodoro timer written in Rust, with its own window and a system tray icon. It
-tracks how long you study each subject. Works on Windows and Linux: KDE Plasma and
-other panels that support StatusNotifierItem (GNOME needs the AppIndicator
-extension).
+Windows and Linux · English and Portuguese · Free and open source, written in Rust
+
+[**Download**](https://github.com/LuckVidal07/Pomodoro/releases/latest) · [**Build a schedule with AI**](docs/schedule-with-ai.md) · [Português](README.md)
+
+<img src="docs/imagens/en/capa.png" width="860" alt="Three Pomodoro windows: the monthly schedule, the timer with its burning ring, and progress with a 39-day streak">
+
+</div>
+
+## What it does
+
+- **Tracks focus time for each subject**, with breaks and the pace you choose.
+- **Follows your schedule**: at the set time, it reminds you and has the subject ready.
+- **Shows what is left** of each subject's hour goal and checklist.
+- **Keeps your streak**: study days in a row, with freezes, medals and a mascot.
+- **Stores everything on your PC**: no account, no internet. A backup is a single file.
+
+The app starts empty, with a few sample subjects and nothing on the schedule.
+
+## Schedule with AI
+
+Ask an AI for the plan and import the answer, with dates, times and what to study in each
+session:
+
+1. Copy the [ready-made request](docs/schedule-with-ai.md#the-request) and fill in your goal and free hours.
+2. Save the answer as `schedule.json`.
+3. In the app, use **Settings > Backup > Import**.
+
+The [full guide](docs/schedule-with-ai.md) covers each step and what to check in the plan.
+
+## Screens
+
+The data in these pictures is made up.
+
+<table>
+<tr>
+<td align="center" width="33%"><img src="docs/imagens/en/checklist.png" alt="Biology checklist open in the Timer"><br><b>Checklist</b><br>The items of each subject, with optional hours</td>
+<td align="center" width="33%"><img src="docs/imagens/en/conquistas.png" alt="Achievements tab with the level of six subjects"><br><b>Achievements</b><br>Levels by study time, plus medals</td>
+<td align="center" width="33%"><img src="docs/imagens/en/dicas.png" alt="Tips tab with the tip of the day"><br><b>Tips</b><br>Study techniques and a tip for you</td>
+</tr>
+</table>
 
 ## Install
+
+Works on KDE Plasma and other panels that support StatusNotifierItem. GNOME needs the
+AppIndicator extension.
 
 Download from [Releases](https://github.com/LuckVidal07/Pomodoro/releases/latest):
 

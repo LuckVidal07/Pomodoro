@@ -1,13 +1,56 @@
+<div align="center">
+
+<img src="pomodoro-chama.svg" width="96" alt="">
+
 # Pomodoro
 
-[English](README.en.md)
+**O timer de estudos que fica na bandeja e segue o seu cronograma.**
 
-Pomodoro em Rust com janela própria e ícone na bandeja do sistema. Registra
-quanto você estudou de cada matéria. Funciona no Windows e no Linux: no KDE
-Plasma e em outros painéis com suporte a StatusNotifierItem (no GNOME, exige a
-extensão AppIndicator).
+Windows e Linux · Português e inglês · Gratuito e de código aberto, feito em Rust
+
+[**Baixar**](https://github.com/LuckVidal07/Pomodoro/releases/latest) · [**Montar o cronograma com IA**](docs/cronograma-com-ia.md) · [English](README.en.md)
+
+<img src="docs/imagens/pt/capa.png" width="860" alt="Três janelas do Pomodoro: a agenda do mês, o timer com o anel em chamas e o progresso com 39 dias de ofensiva">
+
+</div>
+
+## O que ele faz
+
+- **Conta o tempo de foco de cada matéria**, com pausas e o ritmo que você escolher.
+- **Segue a sua agenda**: na hora marcada, avisa e já deixa a matéria pronta no Timer.
+- **Mostra quanto falta** para a meta de horas e o que falta no checklist de cada matéria.
+- **Mantém a sua ofensiva**: dias seguidos de estudo, com bloqueios, medalhas e um mascote.
+- **Guarda tudo no seu PC**: sem conta e sem internet. O backup é um arquivo só.
+
+O app começa vazio, com algumas matérias de exemplo e nenhuma sessão na agenda.
+
+## Cronograma com IA
+
+Peça o plano a uma IA e importe a resposta no app, com datas, horários e o que estudar em
+cada sessão:
+
+1. Copie o [pedido pronto](docs/cronograma-com-ia.md#o-pedido) e preencha seu objetivo e seus horários.
+2. Salve a resposta como `cronograma.json`.
+3. No app, use **Ajustes > Backup > Importar**.
+
+O [guia completo](docs/cronograma-com-ia.md) mostra cada passo e o que conferir no plano.
+
+## Telas
+
+Os dados destas imagens são fictícios.
+
+<table>
+<tr>
+<td align="center" width="33%"><img src="docs/imagens/pt/checklist.png" alt="Checklist de Biologia aberto no Timer"><br><b>Checklist</b><br>Os itens de cada matéria, com horas opcionais</td>
+<td align="center" width="33%"><img src="docs/imagens/pt/conquistas.png" alt="Aba Conquistas com o nível de seis matérias"><br><b>Conquistas</b><br>Níveis pelo tempo estudado e medalhas</td>
+<td align="center" width="33%"><img src="docs/imagens/pt/dicas.png" alt="Aba Dicas com a dica do dia"><br><b>Dicas</b><br>Técnicas de estudo e uma dica para o seu caso</td>
+</tr>
+</table>
 
 ## Instalar
+
+Funciona no KDE Plasma e em outros painéis com suporte a StatusNotifierItem. No GNOME, exige
+a extensão AppIndicator.
 
 Baixe na página de [Releases](https://github.com/LuckVidal07/Pomodoro/releases/latest):
 
