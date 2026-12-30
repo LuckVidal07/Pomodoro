@@ -1,5 +1,8 @@
 ## Novidades
 
+**1.7.0**: tela Sobre renovada, com o mascote conversando (clique nele) e um cafezinho na
+doação. O Pix só aparece ao clicar em **Doar**. As animações ficaram mais suaves.
+
 **1.6.0**: um **coração** na barra de cima abre a nova tela Sobre, com a versão, a doação por
 Pix e os links do projeto. O mascote ganhou animação ali e na aba Progresso, e a janela
 ficou um pouco mais larga.
@@ -65,6 +68,9 @@ O instalador do Windows não tem assinatura paga, então o SmartScreen pode avis
 que o app não é conhecido: **Mais informações > Executar assim mesmo**.
 
 ## What's new
+
+**1.7.0**: refreshed About screen, with a talking mascot (click on it) and a coffee for
+donations. The Pix code only shows up when you click **Donate**. The animations are gentler.
 
 **1.6.0**: a **heart** in the top bar opens the new About screen, with the version, the Pix
 donation and the project links. The mascot is now animated there and in the Progress tab,

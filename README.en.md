@@ -146,8 +146,10 @@ If you installed with `./instalar.sh`, quit the app and delete:
 
 ## Support the project
 
-Pomodoro is free. If you want to support it, donate any amount with Pix. It only works
-from Brazilian bank apps:
+<img src="docs/imagens/en/sobre.webp" alt="About screen, with the animated mascot and coffee" width="320">
+
+Pomodoro is free. If it helps you study, how about a coffee? Donate any amount with Pix, from
+the **heart** in the app or right here. It only works from Brazilian bank apps:
 
 <img src="docs/imagens/pix.png" alt="Pix QR code for donations" width="220">
 

@@ -2825,26 +2825,64 @@ mod tests {
     }
 
     #[test]
-    fn sobre_mostra_a_doacao_e_copia_o_codigo_pix() {
+    fn pix_so_aparece_ao_clicar_em_doar() {
         let (mut h, sent, _tx) = window(Tab::About);
         h.run();
+        let hidden = |h: &Harness<Window>| {
+            h.query_by_label("QR Code do Pix").is_none()
+                && h.query_by_label("Copiar código Pix").is_none()
+        };
+        assert!(hidden(&h));
+        h.get_by_label("Oi! Bora estudar?");
+        h.get_by_label("Mascote").click();
+        h.run();
+        h.get_by_label("Um pomodoro de cada vez!");
+        h.get_by_label("Doar").click();
+        h.run_steps(30);
         h.get_by_label("QR Code do Pix");
+        h.get_by_label("Oba, um cafezinho!");
         h.get_by_label("Copiar código Pix").click();
         h.step();
-        let copied =
-            h.output().platform_output.commands.iter().any(
-                |c| matches!(c, egui::OutputCommand::CopyText(t) if t.contains("br.gov.bcb.pix")),
-            );
-        assert!(copied);
+        let commands = h.output().platform_output.commands.clone();
+        let copied = |c: &egui::OutputCommand| matches!(c, egui::OutputCommand::CopyText(t) if t.contains("br.gov.bcb.pix"));
+        assert!(commands.iter().any(copied));
         h.run();
         h.get_by_label("Código copiado");
+        h.get_by_label("Oba! Agora é só colar no app do seu banco.");
+        h.get_by_label("Fechar").click();
+        h.run_steps(30);
+        assert!(hidden(&h));
+        // Ao voltar de outra aba, começa fechado de novo.
+        h.get_by_label("Doar").click();
+        h.run_steps(30);
+        h.get_by_label("Timer").click();
+        h.run();
+        h.get_by_label("Sobre e apoiar").click();
+        h.run_steps(30);
+        assert!(hidden(&h));
         h.get_by_label("GitHub").click();
         h.step();
-        let opened = h.output().platform_output.commands.iter().any(
-            |c| matches!(c, egui::OutputCommand::OpenUrl(o) if o.url.ends_with("LuckVidal07/Pomodoro")),
-        );
-        assert!(opened);
+        let commands = h.output().platform_output.commands.clone();
+        let opened = |c: &egui::OutputCommand| matches!(c, egui::OutputCommand::OpenUrl(o) if o.url.ends_with("LuckVidal07/Pomodoro"));
+        assert!(commands.iter().any(opened));
         assert!(sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn sobre_cabe_sem_rolar() {
+        for (language, donate) in [(Language::Pt, "Doar"), (Language::En, "Donate")] {
+            let (mut h, _sent, tx) = window(Tab::About);
+            h.set_size(vec2(480.0, 660.0));
+            let mut state = snapshot();
+            state.config.idioma = language;
+            tx.send(state).unwrap();
+            h.run();
+            assert!(h.get_by_label("GitHub").rect().bottom() <= 640.0);
+            h.get_by_label(donate).click();
+            h.run_steps(30);
+            let link = h.get_by_label("GitHub").rect();
+            assert!(link.bottom() <= 640.0, "{link}");
+        }
     }
 
     #[test]

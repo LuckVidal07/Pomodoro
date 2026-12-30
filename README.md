@@ -228,7 +228,10 @@ Saia do app e apague:
 
 ## Apoiar o projeto
 
-O Pomodoro é gratuito. Se quiser apoiar, doe qualquer valor por Pix:
+<img src="docs/imagens/pt/sobre.webp" alt="Tela Sobre, com o mascote e o cafezinho animados" width="320">
+
+O Pomodoro é gratuito. Se ele ajuda nos seus estudos, que tal um cafezinho? Doe qualquer
+valor por Pix, no **coração** do app ou por aqui:
 
 <img src="docs/imagens/pix.png" alt="QR Code do Pix para doação" width="220">
 
