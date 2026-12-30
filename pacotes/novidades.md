@@ -1,5 +1,12 @@
 ## Novidades
 
+**1.2.0**:
+
+- **Checklist** em cada matéria: adicione os itens a estudar e marque os prontos, no
+  Timer ou em **Ajustes > Matérias**. Vai junto no backup.
+- **Ritmo personalizado**: o app guarda as suas durações, e você volta a elas com um
+  clique em **Ajustes > Ritmo** ou no menu da bandeja.
+
 **1.1.1**: nos Ajustes, uma matéria que já tem grupo não aparece mais como opção
 nos outros.
 
@@ -16,6 +23,13 @@ O instalador do Windows não tem assinatura paga, então o SmartScreen pode avis
 que o app não é conhecido: **Mais informações > Executar assim mesmo**.
 
 ## What's new
+
+**1.2.0**:
+
+- **Checklist** for each subject: add what to study and tick what is done, in the
+  Timer or in **Settings > Subjects**. It is included in backups.
+- **Custom pace**: the app remembers your own durations, one click away in
+  **Settings > Pace** or in the tray menu.
 
 **1.1.1**: in Settings, a subject that already has a group is no longer offered in
 the others.

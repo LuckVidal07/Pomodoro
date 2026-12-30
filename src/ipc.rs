@@ -96,6 +96,10 @@ pub enum Request {
     SetGroup(String, Option<String>),
     /// (matéria, descrição). Um texto vazio a remove.
     SetNote(String, String),
+    /// (matéria, item do checklist)
+    AddItem(String, String),
+    CheckItem(String, String, bool),
+    RemoveItem(String, String),
     SetGoal(Goal),
     AddSlot(Slot),
     RemoveSlot(Slot),

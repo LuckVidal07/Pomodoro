@@ -3,6 +3,7 @@
 
 mod achievements;
 mod agenda;
+mod checklist;
 mod tips;
 
 use std::cell::Cell;
@@ -22,8 +23,8 @@ use eframe::egui::{
 };
 
 use crate::agenda::weekday_name;
-use crate::app::{PRESETS, count};
-use crate::config::{Config, Goal, MAX_GOAL_HOURS, MAX_NOTE, clean_subject};
+use crate::app::count;
+use crate::config::{Config, Goal, MAX_GOAL_HOURS, MAX_NOTE, PRESETS, clean_subject};
 use crate::fire::{self, Fire};
 use crate::history::format_duration;
 use crate::i18n::{self, Language, pick};
@@ -186,6 +187,9 @@ struct Window {
     new_group: String,
     /// Matéria e texto da descrição em edição.
     note: Option<(String, String)>,
+    /// Matéria com o checklist aberto nos Ajustes.
+    checklist: Option<String>,
+    new_item: String,
     /// Dia da semana, com 0 na segunda-feira.
     today: usize,
     slot: agenda::Draft,
@@ -217,6 +221,8 @@ impl Window {
             new_subject: String::new(),
             new_group: String::new(),
             note: None,
+            checklist: None,
+            new_item: String::new(),
             watcher: None,
         }
     }
@@ -368,8 +374,8 @@ impl Window {
                     }
                     self.subject_picker(ui);
                 });
-                self.subject_goal(ui);
             }
+            self.subject_links(ui);
             self.current_note(ui);
             // O anel usa o que sobra depois dos controles.
             let size = (ui.available_height() - 205.0).clamp(150.0, 320.0);
@@ -425,9 +431,12 @@ impl Window {
         }
     }
 
-    /// O que falta da matéria escolhida, ou um atalho para definir a meta.
-    fn subject_goal(&mut self, ui: &mut Ui) {
-        let text = match self.goal_of(&self.state.config.materia_atual) {
+    /// O que falta da matéria escolhida, ou um atalho para definir a meta, e o
+    /// checklist dela. Seguindo a agenda, a meta já aparece no horário.
+    fn subject_links(&mut self, ui: &mut Ui) {
+        let config = &self.state.config;
+        let subject = &config.materia_atual;
+        let goal = match self.goal_of(subject) {
             Some(g) => tf!(
                 "{} de {}h {}",
                 "{} of {}h {}",
@@ -435,17 +444,31 @@ impl Window {
                 g.goal.horas,
                 g.period()
             ),
-            None => t!(
-                "Definir horas para esta matéria",
-                "Set hours for this subject"
-            )
-            .into(),
+            None => t!("Definir horas", "Set hours").into(),
         };
-        let text = RichText::new(text).size(14.0).color(pal().muted);
-        let link = Button::new(text).frame(false).min_size(vec2(0.0, 20.0));
-        if hand(ui.add(link)).clicked() {
-            self.tab = Tab::Settings;
-        }
+        let goal = (!config.seguir_agenda).then_some(goal);
+        let measure = |text: String| {
+            let font = FontId::proportional(14.0);
+            let galley = ui.painter().layout_no_wrap(text, font, pal().muted);
+            galley.size().x
+        };
+        let gap = 16.0;
+        let width = measure(checklist::title(config, subject))
+            + goal.clone().map_or(0.0, |g| measure(g) + gap);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            ui.add_space((ui.available_width() - width) / 2.0);
+            if let Some(goal) = goal {
+                let text = RichText::new(goal).size(14.0).color(pal().muted);
+                let link = Button::new(text).frame(false).min_size(vec2(0.0, 20.0));
+                if hand(ui.add(link)).clicked() {
+                    self.tab = Tab::Settings;
+                }
+            }
+            if let Some(request) = checklist::button(ui, config, subject, &mut self.new_item) {
+                (self.send)(request);
+            }
+        });
     }
 
     /// O que estudar na matéria escolhida, se o usuário escreveu algo.
@@ -832,23 +855,25 @@ impl Window {
         heading(ui, t!("Ritmo", "Pace"));
         let d = &mut self.draft;
         ui.horizontal_wrapped(|ui| {
-            for (name, focus, short, long) in PRESETS {
-                let selected =
-                    (d.foco_min, d.pausa_curta_min, d.pausa_longa_min) == (focus, short, long);
+            let custom = (("Personalizado", "Custom"), d.custom_pace());
+            let presets = PRESETS.map(|(name, focus, short, long)| (name, [focus, short, long]));
+            let current = d.preset().unwrap_or(PRESETS.len());
+            for (i, (name, pace)) in presets.into_iter().chain([custom]).enumerate() {
+                let selected = i == current;
                 let color = if selected {
                     pal().on_accent
                 } else {
                     pal().text
                 };
-                let name = pick(name);
-                let text = RichText::new(format!("{name} {focus}/{short}")).color(color);
-                let button = Button::selectable(selected, text)
+                let text = format!("{} {}/{}", pick(name), pace[0], pace[1]);
+                let button = Button::selectable(selected, RichText::new(text).color(color))
                     .fill(if selected { pal().accent } else { pal().raised })
                     .frame_when_inactive(true)
                     .corner_radius(BUTTON_RADIUS)
                     .min_size(vec2(0.0, 30.0));
                 if hand(ui.add(button)).clicked() {
-                    (d.foco_min, d.pausa_curta_min, d.pausa_longa_min) = (focus, short, long);
+                    d.ritmo_personalizado = d.custom_pace();
+                    d.set_pace(pace);
                 }
             }
         });
@@ -1047,19 +1072,39 @@ impl Window {
                 }
                 continue;
             }
-            // Só uma linha: o texto inteiro aparece ao passar o mouse.
-            let line = note.map(|n| n.split_whitespace().collect::<Vec<_>>().join(" "));
-            let text = line
-                .as_deref()
-                .unwrap_or(t!("Adicionar descrição", "Add description"));
-            let text = RichText::new(text).size(13.0).color(pal().muted);
-            let label = egui::Label::new(text).truncate().sense(Sense::click());
-            let mut response = hand(ui.add(label));
-            if let Some(note) = note {
-                response = response.on_hover_text(note);
-            }
-            if response.clicked() {
-                self.note = Some((subject.clone(), note.unwrap_or_default().into()));
+            let open = self.checklist.as_ref() == Some(subject);
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let text = RichText::new(checklist::title(&self.state.config, subject));
+                    let color = if open { pal().accent } else { pal().muted };
+                    let button = Button::new(text.size(13.0).color(color)).frame(false);
+                    if hand(ui.add(button)).clicked() {
+                        self.checklist = (!open).then(|| subject.clone());
+                        self.new_item.clear();
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        // Só uma linha: o texto inteiro aparece ao passar o mouse.
+                        let line = note.map(|n| n.split_whitespace().collect::<Vec<_>>().join(" "));
+                        let text = line
+                            .as_deref()
+                            .unwrap_or(t!("Adicionar descrição", "Add description"));
+                        let text = RichText::new(text).size(13.0).color(pal().muted);
+                        let label = egui::Label::new(text).truncate().sense(Sense::click());
+                        let mut response = hand(ui.add(label));
+                        if let Some(note) = note {
+                            response = response.on_hover_text(note);
+                        }
+                        if response.clicked() {
+                            self.note = Some((subject.clone(), note.unwrap_or_default().into()));
+                        }
+                    });
+                });
+            });
+            if open {
+                let new = &mut self.new_item;
+                if let Some(request) = checklist::editor(ui, &self.state.config, subject, new) {
+                    (self.send)(request);
+                }
             }
             ui.add_space(4.0);
         }
@@ -2263,6 +2308,64 @@ mod tests {
             Request::SetGroup("Canto".into(), group),
         ];
         assert_eq!(*sent.borrow(), expected);
+    }
+
+    #[test]
+    fn ritmo_personalizado_volta_com_um_clique() {
+        let (mut h, sent, tx) = window(Tab::Settings);
+        let mut changed = snapshot();
+        changed.config.ritmo_personalizado = [40, 8, 20];
+        tx.send(changed.clone()).unwrap();
+        h.run();
+        h.get_by_label("Personalizado 40/8").click();
+        h.run();
+        changed.config.set_pace([40, 8, 20]);
+        let expected = Request::SetConfig(Box::new(changed.config));
+        assert_eq!(*sent.borrow(), [expected]);
+        h.get_by_label("Clássico 25/5").click();
+        h.run();
+        // O ritmo do usuário continua guardado.
+        assert_eq!(h.state().draft.custom_pace(), [40, 8, 20]);
+        assert_eq!(h.state().draft.pace(), [25, 5, 15]);
+    }
+
+    #[test]
+    fn checklist_no_timer_e_nos_ajustes() {
+        let (mut h, sent, tx) = window(Tab::Timer);
+        let subject = snapshot().config.materia_atual;
+        h.get_by_label("Checklist").click();
+        h.run();
+        h.state_mut().new_item = "Capítulo 1".into();
+        h.run();
+        h.get_by_label("Adicionar").click();
+        h.run();
+        let expected = Request::AddItem(subject.clone(), "Capítulo 1".into());
+        assert_eq!(*sent.borrow(), [expected]);
+        sent.borrow_mut().clear();
+        let mut changed = snapshot();
+        changed.config.add_item(&subject, "Capítulo 1");
+        changed.config.add_item(&subject, "Capítulo 2");
+        tx.send(changed.clone()).unwrap();
+        h.run();
+        // Marcar não fecha a lista.
+        h.get_by_label("Capítulo 1").click();
+        h.run();
+        let check = Request::CheckItem(subject.clone(), "Capítulo 1".into(), true);
+        assert_eq!(*sent.borrow(), [check]);
+        sent.borrow_mut().clear();
+        changed.config.check_item(&subject, "Capítulo 1", true);
+        tx.send(changed).unwrap();
+        h.run();
+        h.get_by_label("Capítulo 2");
+        h.get_by_label("Checklist 1/2");
+        h.state_mut().tab = Tab::Settings;
+        h.run();
+        h.get_by_label("Checklist 1/2").click();
+        h.run();
+        h.get_all_by_label("×").next().unwrap().click();
+        h.run();
+        let remove = Request::RemoveItem(subject, "Capítulo 1".into());
+        assert_eq!(*sent.borrow(), [remove]);
     }
 
     #[test]

@@ -59,6 +59,10 @@ Colors follow the KDE or Windows color scheme, light or dark.
   time is left.
 - **Groups**: gather subjects under a name, like "Music", filter the lists by group
   and see the hours added up.
+- **Checklist**: list what to study in each subject and tick what is done, in the
+  Timer or in **Settings > Subjects**.
+- **Custom pace**: change the durations in **Settings > Pace** and the app remembers
+  them when you pick a preset.
 - **Descriptions**: optionally note what to study in each subject. The text shows
   up in the Timer and in the reminder.
 - **Schedule**: plan your week and get a reminder at each time slot. In **Follow

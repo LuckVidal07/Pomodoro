@@ -11,9 +11,9 @@ use chrono::{Datelike, Days, Local, NaiveDate, NaiveDateTime, Timelike};
 use crate::achievements;
 use crate::agenda::{self, Planned, Slot, weekday_name};
 use crate::backup::Backup;
-use crate::config::{Config, Goal, MAX_GOAL_HOURS, clean_subject};
+use crate::config::{Config, Goal, MAX_GOAL_HOURS, PRESETS, clean_subject};
 use crate::history::{History, Record, format_duration};
-use crate::i18n::{self, Language, Text, pick};
+use crate::i18n::{self, Language, pick};
 use crate::icon::{self, Glyph, Look};
 use crate::ipc::{Day, GoalProgress, Request, Snapshot, Tab};
 use crate::logbook;
@@ -34,13 +34,6 @@ const EXTRA: Duration = Duration::from_secs(5 * 60);
 const SLEEP_GAP: Duration = Duration::from_secs(20);
 
 const REMINDER_HOUR: u32 = 20;
-
-/// (nome, foco, pausa curta, pausa longa), em minutos.
-pub const PRESETS: [(Text, u32, u32, u32); 3] = [
-    (("Clássico", "Classic"), 25, 5, 15),
-    (("Teoria e leitura", "Theory and reading"), 50, 10, 20),
-    (("Lista de exercícios", "Problem set"), 90, 20, 30),
-];
 
 /// Pedidos enviados ao laço principal por outras threads.
 #[derive(Debug)]
@@ -281,6 +274,18 @@ impl App {
                 self.config.set_note(&subject, &text);
                 self.save_config();
             }
+            Request::AddItem(subject, text) => {
+                self.config.add_item(&subject, &text);
+                self.save_config();
+            }
+            Request::CheckItem(subject, text, done) => {
+                self.config.check_item(&subject, &text, done);
+                self.save_config();
+            }
+            Request::RemoveItem(subject, text) => {
+                self.config.remove_item(&subject, &text);
+                self.save_config();
+            }
             Request::SetGoal(goal) => self.set_goal(goal),
             Request::AddSlot(slot) => self.add_slot(slot),
             Request::RemoveSlot(slot) => {
@@ -517,9 +522,10 @@ impl App {
                 backup.cronograma,
                 backup.grupos,
                 backup.descricoes,
+                backup.checklists,
             ))
         });
-        let (records, subjects, goals, slots, groups, notes) = match result {
+        let (records, subjects, goals, slots, groups, notes, checklists) = match result {
             Ok(imported) => imported,
             Err(e) => {
                 system::notify_error(
@@ -575,7 +581,20 @@ impl App {
             }
         }
         let new_notes = self.config.descricoes.len() - before;
-        let new_settings = new_subjects + new_goals + new_slots + new_groups + new_notes;
+        let before = self.config.checklists.len();
+        for list in checklists {
+            if self.config.checklist_of(&list.materia).is_empty() {
+                for item in list.itens {
+                    self.config.add_item(&list.materia, &item.texto);
+                    if item.feito {
+                        self.config.check_item(&list.materia, &item.texto, true);
+                    }
+                }
+            }
+        }
+        let new_lists = self.config.checklists.len() - before;
+        let new_settings =
+            new_subjects + new_goals + new_slots + new_groups + new_notes + new_lists;
         if new_settings > 0 || self.config.grupos != old_groups {
             self.save_config();
         }
@@ -603,6 +622,7 @@ impl App {
                     t!("descrição", "description"),
                     t!("descrições", "descriptions"),
                 ),
+                (new_lists, "checklist", "checklists"),
                 (new_groups, t!("grupo", "group"), t!("grupos", "groups")),
                 (new_goals, t!("meta", "goal"), t!("metas", "goals")),
                 (
@@ -797,6 +817,7 @@ impl App {
         self.config.metas.retain(|g| g.materia != name);
         self.config.set_group(name, None);
         self.config.set_note(name, "");
+        self.config.checklists.retain(|c| c.materia != name);
         self.config.cronograma.retain(|s| s.materia != name);
         self.save_config();
     }
@@ -857,6 +878,7 @@ impl App {
             conquistas_removidas: self.config.conquistas_removidas.clone(),
             materias: self.config.materias.clone(),
             descricoes: self.config.descricoes.clone(),
+            checklists: self.config.checklists.clone(),
             filtro_grupo: self.config.filtro_grupo.clone(),
             grupos: self.config.grupos.clone(),
             metas: self.config.metas.clone(),
@@ -885,24 +907,15 @@ impl App {
         }
     }
 
+    /// O índice seguinte aos modelos é o ritmo personalizado.
     fn apply_preset(&mut self, index: usize) {
-        // O índice seguinte aos modelos é "Personalizado", que não muda nada.
-        if let Some(&(_, focus, short, long)) = PRESETS.get(index) {
-            self.config.foco_min = focus;
-            self.config.pausa_curta_min = short;
-            self.config.pausa_longa_min = long;
-            self.timer.set_durations(self.config.durations());
-            self.save_config();
-        }
-    }
-
-    fn current_preset(&self) -> usize {
-        let c = &self.config;
-        let current = (c.foco_min, c.pausa_curta_min, c.pausa_longa_min);
-        PRESETS
-            .iter()
-            .position(|p| (p.1, p.2, p.3) == current)
-            .unwrap_or(PRESETS.len())
+        let pace = match PRESETS.get(index) {
+            Some(p) => [p.1, p.2, p.3],
+            None => self.config.custom_pace(),
+        };
+        self.config.set_pace(pace);
+        self.timer.set_durations(self.config.durations());
+        self.save_config();
     }
 
     // --- Textos ---
@@ -1107,20 +1120,16 @@ impl App {
     }
 
     fn rhythm_menu(&self) -> MenuItem<Self> {
-        let selected = self.current_preset();
+        let selected = self.config.preset().unwrap_or(PRESETS.len());
         let mut options: Vec<RadioItem> = PRESETS
             .iter()
             .map(|(name, focus, short, _)| radio(&format!("{} ({focus}/{short})", pick(*name))))
             .collect();
-        if selected == PRESETS.len() {
-            let c = &self.config;
-            options.push(radio(&tf!(
-                "Personalizado ({}/{})",
-                "Custom ({}/{})",
-                c.foco_min,
-                c.pausa_curta_min
-            )));
-        }
+        let [focus, short, _] = self.config.custom_pace();
+        options.push(radio(&tf!(
+            "Personalizado ({focus}/{short})",
+            "Custom ({focus}/{short})"
+        )));
         Submenu {
             label: t!("Ritmo", "Pace").into(),
             icon_name: "chronometer".into(),

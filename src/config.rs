@@ -17,6 +17,13 @@ const DEFAULT_SUBJECTS: [Text; 4] = [
     ("Projeto", "Project"),
 ];
 
+/// (nome, foco, pausa curta, pausa longa), em minutos.
+pub const PRESETS: [(Text, u32, u32, u32); 3] = [
+    (("Clássico", "Classic"), 25, 5, 15),
+    (("Teoria e leitura", "Theory and reading"), 50, 10, 20),
+    (("Lista de exercícios", "Problem set"), 90, 20, 30),
+];
+
 /// Horas que se quer estudar de uma matéria.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Goal {
@@ -42,6 +49,26 @@ pub struct Note {
     pub texto: String,
 }
 
+/// O que falta e o que já foi estudado em uma matéria.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Checklist {
+    pub materia: String,
+    #[serde(default)]
+    pub itens: Vec<Item>,
+}
+
+/// Dentro de uma matéria, cada texto aparece uma vez só.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Item {
+    pub texto: String,
+    #[serde(default)]
+    pub feito: bool,
+}
+
+pub const MAX_ITEMS: usize = 200;
+/// Em caracteres.
+const MAX_ITEM: usize = 200;
+
 /// Tamanho máximo de uma descrição, em caracteres.
 pub const MAX_NOTE: usize = 500;
 
@@ -53,6 +80,8 @@ pub struct Config {
     pub foco_min: u32,
     pub pausa_curta_min: u32,
     pub pausa_longa_min: u32,
+    /// Foco, pausa curta e pausa longa do último ritmo que não é um modelo.
+    pub ritmo_personalizado: [u32; 3],
     pub focos_por_ciclo: u32,
     pub meta_diaria_min: u32,
     pub iniciar_automaticamente: bool,
@@ -69,6 +98,7 @@ pub struct Config {
     /// continua no histórico e no total.
     pub conquistas_removidas: Vec<String>,
     pub descricoes: Vec<Note>,
+    pub checklists: Vec<Checklist>,
     /// Grupo que filtra as listas de matérias. Vazio mostra todas.
     pub filtro_grupo: String,
     pub grupos: Vec<Group>,
@@ -82,6 +112,7 @@ impl Default for Config {
             foco_min: 25,
             pausa_curta_min: 5,
             pausa_longa_min: 15,
+            ritmo_personalizado: [45, 10, 20],
             focos_por_ciclo: 4,
             meta_diaria_min: 120,
             iniciar_automaticamente: false,
@@ -92,6 +123,7 @@ impl Default for Config {
             materias: DEFAULT_SUBJECTS.iter().map(|s| pick(*s).into()).collect(),
             conquistas_removidas: Vec::new(),
             descricoes: Vec::new(),
+            checklists: Vec::new(),
             filtro_grupo: String::new(),
             grupos: Vec::new(),
             metas: Vec::new(),
@@ -134,6 +166,10 @@ impl Config {
                 ));
             }
         }
+        for minutes in &mut config.ritmo_personalizado {
+            *minutes = (*minutes).clamp(1, 600);
+        }
+        config.ritmo_personalizado = config.custom_pace();
         if !(1..=20).contains(&config.focos_por_ciclo) {
             return Err(t!(
                 "focos_por_ciclo deve estar entre 1 e 20",
@@ -183,6 +219,15 @@ impl Config {
             let subject = clean_subject(&note.materia);
             if config.note_of(&subject).is_none() {
                 config.set_note(&subject, &note.texto);
+            }
+        }
+        for list in std::mem::take(&mut config.checklists) {
+            let subject = clean_subject(&list.materia);
+            for item in list.itens {
+                config.add_item(&subject, &item.texto);
+                if item.feito {
+                    config.check_item(&subject, &clean_item(&item.texto), true);
+                }
             }
         }
         let mut goals: Vec<Goal> = Vec::new();
@@ -278,6 +323,74 @@ impl Config {
         self.set_filter(&self.filtro_grupo.clone());
     }
 
+    pub fn pace(&self) -> [u32; 3] {
+        [self.foco_min, self.pausa_curta_min, self.pausa_longa_min]
+    }
+
+    pub fn set_pace(&mut self, pace: [u32; 3]) {
+        [self.foco_min, self.pausa_curta_min, self.pausa_longa_min] = pace;
+    }
+
+    /// A posição do ritmo atual em `PRESETS`, se ele é um dos modelos.
+    pub fn preset(&self) -> Option<usize> {
+        let pace = self.pace();
+        PRESETS.iter().position(|p| [p.1, p.2, p.3] == pace)
+    }
+
+    /// O ritmo do usuário: o atual, ou o último antes de escolher um modelo.
+    pub fn custom_pace(&self) -> [u32; 3] {
+        match self.preset() {
+            Some(_) => self.ritmo_personalizado,
+            None => self.pace(),
+        }
+    }
+
+    pub fn checklist_of(&self, subject: &str) -> &[Item] {
+        let list = self.checklists.iter().find(|c| c.materia == subject);
+        list.map_or(&[], |c| &c.itens)
+    }
+
+    /// Ignora textos vazios ou repetidos e matérias fora da lista.
+    pub fn add_item(&mut self, subject: &str, text: &str) {
+        let texto = clean_item(text);
+        let items = self.checklist_of(subject);
+        if texto.is_empty()
+            || items.len() >= MAX_ITEMS
+            || items.iter().any(|i| i.texto == texto)
+            || !self.materias.iter().any(|s| s == subject)
+        {
+            return;
+        }
+        let item = Item {
+            texto,
+            feito: false,
+        };
+        match self.checklists.iter_mut().find(|c| c.materia == subject) {
+            Some(list) => list.itens.push(item),
+            None => self.checklists.push(Checklist {
+                materia: subject.into(),
+                itens: vec![item],
+            }),
+        }
+    }
+
+    pub fn check_item(&mut self, subject: &str, text: &str, done: bool) {
+        let list = self.checklists.iter_mut().find(|c| c.materia == subject);
+        let item = list.and_then(|c| c.itens.iter_mut().find(|i| i.texto == text));
+        if let Some(item) = item {
+            item.feito = done;
+        }
+    }
+
+    pub fn remove_item(&mut self, subject: &str, text: &str) {
+        for list in &mut self.checklists {
+            if list.materia == subject {
+                list.itens.retain(|i| i.texto != text);
+            }
+        }
+        self.checklists.retain(|c| !c.itens.is_empty());
+    }
+
     /// O que o usuário escreveu sobre a matéria, se algo.
     pub fn note_of(&self, subject: &str) -> Option<&str> {
         let note = self.descricoes.iter().find(|n| n.materia == subject);
@@ -333,6 +446,18 @@ impl Config {
                 format!("\n[[descricoes]]\nmateria = {subject}\ntexto = {text}\n")
             })
             .collect();
+        let checklists: String = self
+            .checklists
+            .iter()
+            .map(|c| {
+                let items = c.itens.iter().map(|i| {
+                    let text = quote(&i.texto);
+                    format!("    {{ texto = {text}, feito = {} }},\n", i.feito)
+                });
+                let (subject, items) = (quote(&c.materia), items.collect::<String>());
+                format!("\n[[checklists]]\nmateria = {subject}\nitens = [\n{items}]\n")
+            })
+            .collect();
         let groups: String = self
             .grupos
             .iter()
@@ -373,7 +498,9 @@ impl Config {
              # Durações em minutos (1 a 600)\n\
              foco_min = {}\n\
              pausa_curta_min = {}\n\
-             pausa_longa_min = {}\n\n\
+             pausa_longa_min = {}\n\
+             # Seu ritmo: foco, pausa curta e pausa longa\n\
+             ritmo_personalizado = [{}]\n\n\
              # Focos completos até a pausa longa\n\
              focos_por_ciclo = {}\n\n\
              # Meta de estudo por dia, em minutos (0 desativa)\n\
@@ -398,12 +525,14 @@ impl Config {
              # Mostrar só as matérias deste grupo (vazio mostra todas)\n\
              filtro_grupo = {}\n\n\
              # O que estudar em cada matéria (opcional)\n{}\n\
+             # Itens a estudar em cada matéria (opcional)\n{}\n\
              # Grupos de matérias. Cada matéria fica em um grupo só\n{}\n\
              # Horas a estudar de cada matéria, por semana ou no total\n{}\n\
              # Cronograma: dia de \"seg\" a \"dom\"\n{}",
             self.foco_min,
             self.pausa_curta_min,
             self.pausa_longa_min,
+            self.ritmo_personalizado.map(|m| m.to_string()).join(", "),
             self.focos_por_ciclo,
             self.meta_diaria_min,
             self.iniciar_automaticamente,
@@ -418,6 +547,7 @@ impl Config {
             removed.join(", "),
             quote(&self.filtro_grupo),
             notes,
+            checklists,
             groups,
             goals,
             slots,
@@ -440,6 +570,11 @@ pub fn clean_subject(name: &str) -> String {
     name.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+pub fn clean_item(text: &str) -> String {
+    let text: String = clean_subject(text).chars().take(MAX_ITEM).collect();
+    text.trim_end().into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -455,6 +590,20 @@ mod tests {
                 materia: "Física".into(),
                 texto: "Ler o \"cap. 2\"\\n\n- lista '''3''' \\ \"\"\"".into(),
             }],
+            ritmo_personalizado: [50, 5, 15],
+            checklists: vec![Checklist {
+                materia: "Física".into(),
+                itens: vec![
+                    Item {
+                        texto: "Leis de \"Newton\" \\ {1}, [2]".into(),
+                        feito: true,
+                    },
+                    Item {
+                        texto: "Lista 2".into(),
+                        feito: false,
+                    },
+                ],
+            }],
             grupos: vec![Group {
                 nome: "Exatas \"1\"".into(),
                 materias: vec!["Física".into()],
@@ -469,6 +618,36 @@ mod tests {
             ..Config::default()
         };
         assert_eq!(Config::parse(&config.to_toml()).unwrap(), config);
+    }
+
+    #[test]
+    fn ritmo_personalizado_e_lembrado() {
+        let mut config = Config::parse("foco_min = 40\npausa_curta_min = 8").unwrap();
+        assert_eq!(config.custom_pace(), [40, 8, 15]);
+        config.set_pace([25, 5, 15]);
+        let config = config.validated().unwrap();
+        assert_eq!(config.preset(), Some(0));
+        assert_eq!(config.custom_pace(), [40, 8, 15]);
+    }
+
+    #[test]
+    fn checklist_sem_repetidos_nem_vazios() {
+        let mut config = Config::parse(
+            "materias = ['A', 'B']\n[[checklists]]\nmateria = ' A '\n\
+             itens = [{ texto = ' um  dois ', feito = true }, { texto = 'um dois' }, { texto = ' ' }]\n\
+             [[checklists]]\nmateria = 'Sumiu'\nitens = [{ texto = 'x' }]",
+        )
+        .unwrap();
+        assert_eq!(config.checklists.len(), 1);
+        assert_eq!(config.checklist_of("A").len(), 1);
+        assert!(config.checklist_of("A")[0].feito);
+        config.add_item("B", "três");
+        config.check_item("B", "três", true);
+        config.check_item("B", "três", false);
+        assert!(!config.checklist_of("B")[0].feito);
+        config.remove_item("B", "três");
+        assert!(config.checklist_of("B").is_empty());
+        assert_eq!(config.checklists.len(), 1);
     }
 
     #[test]

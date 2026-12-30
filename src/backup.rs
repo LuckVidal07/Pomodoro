@@ -7,7 +7,9 @@ use std::{fs, io};
 use serde::{Deserialize, Serialize};
 
 use crate::agenda::Slot;
-use crate::config::{Config, Goal, Group, MAX_GOAL_HOURS, Note, clean_subject};
+use crate::config::{
+    Checklist, Config, Goal, Group, MAX_GOAL_HOURS, Note, clean_item, clean_subject,
+};
 use crate::history::Record;
 
 const VERSION: u32 = 1;
@@ -27,6 +29,8 @@ pub struct Backup {
     pub grupos: Vec<Group>,
     #[serde(default)]
     pub descricoes: Vec<Note>,
+    #[serde(default)]
+    pub checklists: Vec<Checklist>,
 }
 
 impl Backup {
@@ -39,6 +43,7 @@ impl Backup {
             cronograma: config.cronograma,
             grupos: config.grupos,
             descricoes: config.descricoes,
+            checklists: config.checklists,
         }
     }
 
@@ -76,6 +81,12 @@ impl Backup {
         backup.materias.retain(|s| !s.is_empty());
         for note in &mut backup.descricoes {
             note.materia = clean_subject(&note.materia);
+        }
+        for list in &mut backup.checklists {
+            list.materia = clean_subject(&list.materia);
+            for item in &mut list.itens {
+                item.texto = clean_item(&item.texto);
+            }
         }
         for group in &mut backup.grupos {
             group.nome = clean_subject(&group.nome);

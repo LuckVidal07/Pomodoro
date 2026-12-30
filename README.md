@@ -76,6 +76,14 @@ Com o filtro de grupo, as listas de matérias mostram só as do grupo escolhido.
 Eles organizam a escolha de matéria no Timer, na Agenda e na bandeja, e o
 Progresso mostra as horas somadas. Remover um grupo não remove as matérias.
 
+## Checklist e ritmo
+
+Clique em **Checklist**, no Timer ou em **Ajustes > Matérias**, para listar o que
+estudar em cada matéria e marcar o que já foi feito.
+
+Mudar as durações em **Ajustes > Ritmo** cria o seu ritmo **Personalizado**. O app o
+guarda quando você escolhe um dos modelos, para voltar a ele com um clique.
+
 ## Descrições
 
 Em **Ajustes > Matérias**, cada matéria pode ter uma descrição, opcional, com o
@@ -130,7 +138,7 @@ estudo. Se a ofensiva zerou, aparece apagada.
 ## Backup
 
 Em **Ajustes > Backup**, "Exportar" guarda o tempo estudado, as matérias, as
-metas, os grupos, as descrições e a agenda em um arquivo `.json`, e "Importar" soma esse arquivo aos dados atuais. Importar duas
+metas, os grupos, as descrições, os checklists e a agenda em um arquivo `.json`, e "Importar" soma esse arquivo aos dados atuais. Importar duas
 vezes não duplica nada. Durações, meta e outros ajustes não vão no arquivo, e o
 foco em andamento só entra depois de terminar.
 
