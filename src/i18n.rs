@@ -55,7 +55,8 @@ impl Language {
 
     fn is_english(self) -> bool {
         match self {
-            Language::Auto => !is_portuguese(&crate::system::locale()),
+            // Os testes não dependem do idioma do sistema em que rodam.
+            Language::Auto => !cfg!(test) && !is_portuguese(&crate::system::locale()),
             Language::Pt => false,
             Language::En => true,
         }
