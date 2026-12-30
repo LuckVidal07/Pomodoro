@@ -39,15 +39,17 @@ function Send($requests) {
     }
 }
 function Tray($message) {
-    [void][U]::PostMessage([U]::FindWindow('PomodoroTray', $null), 0x8001, [IntPtr]::Zero, [IntPtr]$message)
+    [void][U]::PostMessage((TrayWindow), 0x8001, [IntPtr]::Zero, [IntPtr]$message)
 }
-function Window { [U]::FindWindow($null, 'Pomodoro') }
+# Em PowerShell, $null viraria um texto vazio.
+function Window { [U]::FindWindow([NullString]::Value, 'Pomodoro') }
+function TrayWindow { [U]::FindWindow('PomodoroTray', [NullString]::Value) }
 function Windows { @(Get-CimInstance Win32_Process -Filter "Name='pomodoro.exe'" | Where-Object CommandLine -match '--janela').Count }
 
 $version = (& $Exe --version | Out-String)
 Check "--version: $($version.Trim())" ($version -match 'pomodoro \d')
 Start-Process $Exe '--bandeja'; Start-Sleep 3
-Check 'bandeja aberta' ([U]::FindWindow('PomodoroTray', $null) -ne [IntPtr]::Zero)
+Check 'bandeja aberta' ((TrayWindow) -ne [IntPtr]::Zero)
 $day = @('dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb')[[int](Get-Date).DayOfWeek]
 $soon = (Get-Date).AddMinutes(2)
 Send @(
@@ -58,6 +60,13 @@ Send @(
 $config = Get-Content -Raw -Encoding utf8 "$env:APPDATA\pomodoro\config.toml"
 Check 'grupos gravados' ($config -match 'nome = "Música"\s+materias = \["Violão", "Canto"\]')
 Check 'horário gravado' ($config -match 'materia = "Violão"')
+
+# Direto, para ver o código de saída se a janela cair.
+$p = Start-Process $Exe '--janela timer' -PassThru; Start-Sleep 4
+if ($p.HasExited) { Write-Host ('janela saiu com {0:x8}' -f $p.ExitCode) } else { Write-Host 'janela aberta' }
+Photo '0-janela'
+Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Application Error' } -MaxEvents 2 -ErrorAction SilentlyContinue | ForEach-Object Message
+[void][U]::PostMessage((Window), 0x10, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep 2
 
 Tray 0x400; Start-Sleep 5   # clique esquerdo
 Check 'clique na bandeja abre a janela' ((Window) -ne [IntPtr]::Zero)
@@ -85,9 +94,11 @@ foreach ($tab in 'agenda', 'estatisticas', 'conquistas', 'ajustes') {
     [void][U]::PostMessage((Window), 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
     Check "aba $tab fecha sem erro" ($p.WaitForExit(5000) -and $p.ExitCode -eq 0)
 }
-[void][U]::PostMessage([U]::FindWindow('PomodoroTray', $null), 0x10, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep 3
+[void][U]::PostMessage((TrayWindow), 0x10, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep 3
 Check 'sai quando pedem' (-not (Get-Process pomodoro -ErrorAction SilentlyContinue))
 Copy-Item $log "$Out\registro.log"
 Get-Content -Encoding utf8 $log
-Check 'registro sem erros' (-not (Select-String -Path $log -Pattern '\] (ERRO|ERROR|AVISO|WARN) '))
+# A máquina de teste não tem placa de som.
+$bad = Select-String -Path $log -Pattern '\] (ERRO|ERROR|AVISO|WARN) ' | Where-Object Line -notmatch 'play the sound|tocar o som'
+Check 'registro sem erros' (-not $bad)
 if ($failures) { throw "Falharam: $($failures -join ', ')" }

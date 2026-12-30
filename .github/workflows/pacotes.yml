@@ -129,6 +129,7 @@ jobs:
           if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Pomodoro.lnk")) { throw 'sem atalho' }
       - name: Usar o app instalado
         env:
+          GALLIUM_DRIVER: llvmpipe
           MESA: mesa3d-26.3.3-release-msvc.7z
           MESA_SHA256: 13e1eac06eae95235d9fc539479e76249aae620073db2a9f3724c25a4d92f48c
         run: |
