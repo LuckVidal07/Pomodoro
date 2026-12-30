@@ -56,6 +56,8 @@ Colors follow the KDE or Windows color scheme, light or dark.
   time is left.
 - **Groups**: gather subjects under a name, like "Music", to find them faster and
   see their hours added up.
+- **Descriptions**: optionally note what to study in each subject. The text shows
+  up in the Timer and in the reminder.
 - **Schedule**: plan your week and get a reminder at each time slot. In **Follow
   schedule** mode, the subject changes by itself.
 - **Streak**: each day with at least 1 minute of focus counts. Every 7 days in a

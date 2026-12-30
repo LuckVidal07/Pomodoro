@@ -71,6 +71,12 @@ clique nas matérias que fazem parte de cada um. Cada matéria fica em um grupo 
 Eles organizam a escolha de matéria no Timer, na Agenda e na bandeja, e o
 Progresso mostra as horas somadas. Remover um grupo não remove as matérias.
 
+## Descrições
+
+Em **Ajustes > Matérias**, cada matéria pode ter uma descrição, opcional, com o
+que estudar nela. O texto aparece no Timer quando a matéria está escolhida e no
+aviso do horário dela.
+
 ## Registro de erros
 
 O app anota erros, travamentos e a abertura e o fechamento da janela em
@@ -119,7 +125,7 @@ estudo. Se a ofensiva zerou, aparece apagada.
 ## Backup
 
 Em **Ajustes > Backup**, "Exportar" guarda o tempo estudado, as matérias, as
-metas, os grupos e a agenda em um arquivo `.json`, e "Importar" soma esse arquivo aos dados atuais. Importar duas
+metas, os grupos, as descrições e a agenda em um arquivo `.json`, e "Importar" soma esse arquivo aos dados atuais. Importar duas
 vezes não duplica nada. Durações, meta e outros ajustes não vão no arquivo, e o
 foco em andamento só entra depois de terminar.
 

@@ -92,6 +92,8 @@ pub enum Request {
     RemoveGroup(String),
     /// (matéria, grupo)
     SetGroup(String, Option<String>),
+    /// (matéria, descrição). Um texto vazio a remove.
+    SetNote(String, String),
     SetGoal(Goal),
     AddSlot(Slot),
     RemoveSlot(Slot),

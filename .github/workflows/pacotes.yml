@@ -127,6 +127,16 @@ jobs:
           if ($p.ExitCode) { throw "instalador: $($p.ExitCode)" }
           Get-ChildItem "$env:LOCALAPPDATA\Programs\Pomodoro"
           if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Pomodoro.lnk")) { throw 'sem atalho' }
+      - name: Sem aceleração de vídeo, a janela explica o erro
+        run: |
+          $app = "$env:LOCALAPPDATA\Programs\Pomodoro\pomodoro.exe"
+          $p = Start-Process $app '--janela timer' -PassThru
+          if (-not $p.WaitForExit(20000)) { Write-Host 'a janela abriu mesmo assim' }
+          Stop-Process -Name pomodoro -Force -ErrorAction SilentlyContinue
+          $log = "$env:LOCALAPPDATA\pomodoro\registro.log"
+          Get-Content -Encoding utf8 $log
+          if ($p.ExitCode -and -not (Select-String $log -Pattern 'ERROR|ERRO')) { throw 'caiu sem registrar o motivo' }
+          Remove-Item $log
       - name: Usar o app instalado
         env:
           GALLIUM_DRIVER: llvmpipe

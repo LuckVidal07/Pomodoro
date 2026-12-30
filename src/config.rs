@@ -35,6 +35,16 @@ pub struct Group {
     pub materias: Vec<String>,
 }
 
+/// O que estudar em uma matéria, escrito pelo usuário.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Note {
+    pub materia: String,
+    pub texto: String,
+}
+
+/// Tamanho máximo de uma descrição, em caracteres.
+pub const MAX_NOTE: usize = 500;
+
 pub const MAX_GOAL_HOURS: u32 = 1000;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -58,6 +68,7 @@ pub struct Config {
     /// Matérias que o usuário tirou da tela de conquistas. O tempo delas
     /// continua no histórico e no total.
     pub conquistas_removidas: Vec<String>,
+    pub descricoes: Vec<Note>,
     pub grupos: Vec<Group>,
     pub metas: Vec<Goal>,
     pub cronograma: Vec<Slot>,
@@ -78,6 +89,7 @@ impl Default for Config {
             materia_atual: pick(DEFAULT_SUBJECTS[0]).into(),
             materias: DEFAULT_SUBJECTS.iter().map(|s| pick(*s).into()).collect(),
             conquistas_removidas: Vec::new(),
+            descricoes: Vec::new(),
             grupos: Vec::new(),
             metas: Vec::new(),
             aviso_agenda: true,
@@ -163,6 +175,12 @@ impl Config {
             });
         }
         config.grupos = groups;
+        for note in std::mem::take(&mut config.descricoes) {
+            let subject = clean_subject(&note.materia);
+            if config.note_of(&subject).is_none() {
+                config.set_note(&subject, &note.texto);
+            }
+        }
         let mut goals: Vec<Goal> = Vec::new();
         for mut goal in config.metas {
             goal.materia = clean_subject(&goal.materia);
@@ -236,6 +254,24 @@ impl Config {
         group.map(|g| g.nome.as_str())
     }
 
+    /// O que o usuário escreveu sobre a matéria, se algo.
+    pub fn note_of(&self, subject: &str) -> Option<&str> {
+        let note = self.descricoes.iter().find(|n| n.materia == subject);
+        note.map(|n| n.texto.as_str())
+    }
+
+    /// Troca a descrição de uma matéria da lista. Um texto vazio a remove.
+    pub fn set_note(&mut self, subject: &str, text: &str) {
+        self.descricoes.retain(|n| n.materia != subject);
+        let text: String = text.trim().chars().take(MAX_NOTE).collect();
+        if !text.is_empty() && self.materias.iter().any(|s| s == subject) {
+            self.descricoes.push(Note {
+                materia: subject.into(),
+                texto: text,
+            });
+        }
+    }
+
     pub fn add_group(&mut self, name: &str) {
         let nome = clean_subject(name);
         if !nome.is_empty() && !self.grupos.iter().any(|g| g.nome == nome) {
@@ -265,6 +301,14 @@ impl Config {
             .collect();
         let removed = self.conquistas_removidas.iter().map(|s| quote(s));
         let removed: Vec<String> = removed.collect();
+        let notes: String = self
+            .descricoes
+            .iter()
+            .map(|n| {
+                let (subject, text) = (quote(&n.materia), quote(&n.texto));
+                format!("\n[[descricoes]]\nmateria = {subject}\ntexto = {text}\n")
+            })
+            .collect();
         let groups: String = self
             .grupos
             .iter()
@@ -327,6 +371,7 @@ impl Config {
              materias = [\n{}]\n\n\
              # Matérias tiradas da tela de conquistas (o histórico fica)\n\
              conquistas_removidas = [{}]\n\n\
+             # O que estudar em cada matéria (opcional)\n{}\n\
              # Grupos de matérias. Cada matéria fica em um grupo só\n{}\n\
              # Horas a estudar de cada matéria, por semana ou no total\n{}\n\
              # Cronograma: dia de \"seg\" a \"dom\"\n{}",
@@ -345,6 +390,7 @@ impl Config {
             quote(&self.materia_atual),
             subjects,
             removed.join(", "),
+            notes,
             groups,
             goals,
             slots,
@@ -378,6 +424,10 @@ mod tests {
             som: false,
             materia_atual: "Lab. \"RLC\" \\ C:".into(),
             materias: vec!["Física".into(), "Lab. \"RLC\" \\ C:".into()],
+            descricoes: vec![Note {
+                materia: "Física".into(),
+                texto: "Ler o \"cap. 2\"\\n\n- lista '''3''' \\ \"\"\"".into(),
+            }],
             grupos: vec![Group {
                 nome: "Exatas \"1\"".into(),
                 materias: vec!["Física".into()],
@@ -447,6 +497,24 @@ mod tests {
         assert_eq!(names(&config), expected);
         config.set_group("Violão", None);
         assert_eq!(config.group_of("Violão"), None);
+    }
+
+    #[test]
+    fn descricao_e_opcional_e_so_de_materias_da_lista() {
+        let mut config = Config::parse(
+            "materias = ['A', 'B']\n[[descricoes]]\nmateria = ' A '\ntexto = ' ler '\n\
+             [[descricoes]]\nmateria = 'A'\ntexto = 'outra'\n\
+             [[descricoes]]\nmateria = 'Sumiu'\ntexto = 'x'",
+        )
+        .unwrap();
+        assert_eq!(config.descricoes.len(), 1);
+        assert_eq!(config.note_of("A"), Some("ler"));
+        assert_eq!(config.note_of("B"), None);
+        config.set_note("B", &"á".repeat(MAX_NOTE + 9));
+        assert_eq!(config.note_of("B").unwrap().chars().count(), MAX_NOTE);
+        config.set_note("B", "  \n ");
+        config.set_note("Sumiu", "x");
+        assert_eq!(config.descricoes.len(), 1);
     }
 
     #[test]

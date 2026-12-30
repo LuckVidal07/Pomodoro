@@ -143,11 +143,14 @@ impl App {
         }
         for slot in agenda::starting(&self.config.cronograma, from, now) {
             let title = tf!("Hora de estudar {}", "Time to study {}", slot.materia);
-            let body = tf!(
+            let mut body = tf!(
                 "Na sua agenda: {}.",
                 "On your schedule: {}.",
                 slot.time_text()
             );
+            if let Some(note) = self.config.note_of(&slot.materia) {
+                body += &format!("\n{}", escape_markup(&shorten(note, 120)));
+            }
             if self.config.som {
                 system::play_sound();
             }
@@ -268,6 +271,10 @@ impl App {
             }
             Request::SetGroup(subject, group) => {
                 self.config.set_group(&subject, group.as_deref());
+                self.save_config();
+            }
+            Request::SetNote(subject, text) => {
+                self.config.set_note(&subject, &text);
                 self.save_config();
             }
             Request::SetGoal(goal) => self.set_goal(goal),
@@ -505,9 +512,10 @@ impl App {
                 backup.metas,
                 backup.cronograma,
                 backup.grupos,
+                backup.descricoes,
             ))
         });
-        let (records, subjects, goals, slots, groups) = match result {
+        let (records, subjects, goals, slots, groups, notes) = match result {
             Ok(imported) => imported,
             Err(e) => {
                 system::notify_error(
@@ -556,7 +564,14 @@ impl App {
             }
         }
         let new_groups = self.config.grupos.len() - before;
-        let new_settings = new_subjects + new_goals + new_slots + new_groups;
+        let before = self.config.descricoes.len();
+        for note in notes {
+            if self.config.note_of(&note.materia).is_none() {
+                self.config.set_note(&note.materia, &note.texto);
+            }
+        }
+        let new_notes = self.config.descricoes.len() - before;
+        let new_settings = new_subjects + new_goals + new_slots + new_groups + new_notes;
         if new_settings > 0 || self.config.grupos != old_groups {
             self.save_config();
         }
@@ -567,35 +582,40 @@ impl App {
             )
             .into()
         } else {
+            let time = format_duration(records.iter().map(|r| r.seconds).sum());
+            let parts = [
+                (
+                    records.len(),
+                    t!("registro", "record"),
+                    t!("registros", "records"),
+                ),
+                (
+                    new_subjects,
+                    t!("matéria", "subject"),
+                    t!("matérias", "subjects"),
+                ),
+                (
+                    new_notes,
+                    t!("descrição", "description"),
+                    t!("descrições", "descriptions"),
+                ),
+                (new_groups, t!("grupo", "group"), t!("grupos", "groups")),
+                (new_goals, t!("meta", "goal"), t!("metas", "goals")),
+                (
+                    new_slots,
+                    t!("horário", "time slot"),
+                    t!("horários", "time slots"),
+                ),
+            ];
+            let added: Vec<String> = parts
+                .into_iter()
+                .filter(|(n, ..)| *n > 0)
+                .map(|(n, one, many)| count(n as u64, one, many))
+                .collect();
             tf!(
-                "{} de estudo em {}, {}, {}, {} e {}.",
-                "{} of study in {}, {}, {}, {} and {}.",
-                format_duration(records.iter().map(|r| r.seconds).sum()),
-                count(
-                    records.len() as u64,
-                    t!("registro novo", "new record"),
-                    t!("registros novos", "new records")
-                ),
-                count(
-                    new_subjects as u64,
-                    t!("matéria nova", "new subject"),
-                    t!("matérias novas", "new subjects")
-                ),
-                count(
-                    new_groups as u64,
-                    t!("grupo novo", "new group"),
-                    t!("grupos novos", "new groups")
-                ),
-                count(
-                    new_goals as u64,
-                    t!("meta nova", "new goal"),
-                    t!("metas novas", "new goals")
-                ),
-                count(
-                    new_slots as u64,
-                    t!("horário novo", "new time slot"),
-                    t!("horários novos", "new time slots")
-                )
+                "Novidades: {} ({time} de estudo).",
+                "New here: {} ({time} of study).",
+                added.join(", ")
             )
         };
         system::notify(t!("Backup importado", "Backup imported"), &body);
@@ -772,6 +792,7 @@ impl App {
         self.config.materias.retain(|s| s != name);
         self.config.metas.retain(|g| g.materia != name);
         self.config.set_group(name, None);
+        self.config.set_note(name, "");
         self.config.cronograma.retain(|s| s.materia != name);
         self.save_config();
     }
@@ -1405,6 +1426,15 @@ fn radio(label: &str) -> RadioItem {
     RadioItem {
         label: escape_label(label),
         ..Default::default()
+    }
+}
+
+/// O começo do texto, em uma linha.
+fn shorten(text: &str, max: usize) -> String {
+    let line = clean_subject(text);
+    match line.char_indices().nth(max) {
+        Some((end, _)) => format!("{}…", line[..end].trim_end()),
+        None => line,
     }
 }
 

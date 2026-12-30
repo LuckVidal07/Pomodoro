@@ -13,6 +13,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use chrono::{Datelike, Local, Timelike};
+use eframe::egui::text::LayoutJob;
 use eframe::egui::{
     self, Align, Align2, Button, CentralPanel, Color32, ComboBox, Context, CornerRadius,
     CursorIcon, DragValue, FontData, FontDefinitions, FontFamily, FontId, Frame, Key, Layout,
@@ -22,7 +23,7 @@ use eframe::egui::{
 
 use crate::agenda::weekday_name;
 use crate::app::{PRESETS, count};
-use crate::config::{Config, Goal, MAX_GOAL_HOURS};
+use crate::config::{Config, Goal, MAX_GOAL_HOURS, MAX_NOTE};
 use crate::fire::{self, Fire};
 use crate::history::format_duration;
 use crate::i18n::{self, Language, pick};
@@ -182,6 +183,8 @@ struct Window {
     draft: Config,
     new_subject: String,
     new_group: String,
+    /// Matéria e texto da descrição em edição.
+    note: Option<(String, String)>,
     /// Dia da semana, com 0 na segunda-feira.
     today: usize,
     slot: agenda::Draft,
@@ -212,6 +215,7 @@ impl Window {
             tab,
             new_subject: String::new(),
             new_group: String::new(),
+            note: None,
             watcher: None,
         }
     }
@@ -359,6 +363,7 @@ impl Window {
                 });
                 self.subject_goal(ui);
             }
+            self.current_note(ui);
             // O anel usa o que sobra depois dos controles.
             let size = (ui.available_height() - 205.0).clamp(150.0, 320.0);
             ui.add_space(6.0);
@@ -432,6 +437,29 @@ impl Window {
         let text = RichText::new(text).size(14.0).color(pal().muted);
         let link = Button::new(text).frame(false).min_size(vec2(0.0, 20.0));
         if hand(ui.add(link)).clicked() {
+            self.tab = Tab::Settings;
+        }
+    }
+
+    /// O que estudar na matéria escolhida, se o usuário escreveu algo.
+    fn current_note(&mut self, ui: &mut Ui) {
+        let subject = &self.state.config.materia_atual;
+        let Some(note) = self.state.config.note_of(subject) else {
+            return;
+        };
+        // Em janelas baixas fica em uma linha, para os botões caberem.
+        let rows = if ui.available_height() > 440.0 { 2 } else { 1 };
+        let mut job = LayoutJob::simple(
+            note.split_whitespace().collect::<Vec<_>>().join(" "),
+            FontId::proportional(14.0),
+            pal().text,
+            ui.available_width() - 24.0,
+        );
+        job.wrap.max_rows = rows;
+        job.halign = Align::Center;
+        let label = egui::Label::new(job).sense(Sense::click());
+        if hand(ui.add(label)).on_hover_text(note).clicked() {
+            self.note = Some((subject.clone(), note.into()));
             self.tab = Tab::Settings;
         }
     }
@@ -959,6 +987,7 @@ impl Window {
         ui.label(RichText::new(note).size(13.0).color(pal().muted));
         let subjects = &self.state.config.materias;
         for subject in subjects {
+            let note = self.state.config.note_of(subject);
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let button = Button::new(
@@ -985,6 +1014,33 @@ impl Window {
                     });
                 });
             });
+            if let Some((_, text)) = self.note.as_mut().filter(|(s, _)| s == subject) {
+                match note_editor(ui, text) {
+                    None => {}
+                    Some(save) => {
+                        if save {
+                            (self.send)(Request::SetNote(subject.clone(), text.clone()));
+                        }
+                        self.note = None;
+                    }
+                }
+                continue;
+            }
+            // Só uma linha: o texto inteiro aparece ao passar o mouse.
+            let line = note.map(|n| n.split_whitespace().collect::<Vec<_>>().join(" "));
+            let text = line
+                .as_deref()
+                .unwrap_or(t!("Adicionar descrição", "Add description"));
+            let text = RichText::new(text).size(13.0).color(pal().muted);
+            let label = egui::Label::new(text).truncate().sense(Sense::click());
+            let mut response = hand(ui.add(label));
+            if let Some(note) = note {
+                response = response.on_hover_text(note);
+            }
+            if response.clicked() {
+                self.note = Some((subject.clone(), note.unwrap_or_default().into()));
+            }
+            ui.add_space(4.0);
         }
     }
 }
@@ -1130,6 +1186,32 @@ fn card<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
             content(ui)
         })
         .inner
+}
+
+/// Edição da descrição. Devolve se é para salvar, quando o usuário decide.
+fn note_editor(ui: &mut Ui, text: &mut String) -> Option<bool> {
+    let hint = t!(
+        "O que estudar, como capítulos e listas",
+        "What to study, such as chapters and exercises"
+    );
+    let input = TextEdit::multiline(text)
+        .hint_text(RichText::new(hint).color(pal().muted))
+        .margin(Margin::symmetric(10, 7))
+        .char_limit(MAX_NOTE)
+        .desired_rows(3)
+        .desired_width(f32::INFINITY);
+    ui.add(input);
+    ui.horizontal(|ui| {
+        let save = RichText::new(t!("Salvar", "Save")).color(pal().on_accent);
+        let save = Button::new(save)
+            .fill(pal().accent)
+            .corner_radius(BUTTON_RADIUS);
+        let cancel = Button::new(t!("Cancelar", "Cancel")).corner_radius(BUTTON_RADIUS);
+        let save = hand(ui.add(save)).clicked();
+        let cancel = hand(ui.add(cancel)).clicked();
+        (save || cancel).then_some(save)
+    })
+    .inner
 }
 
 /// Campo de texto com um botão "Adicionar". Devolve o que foi adicionado.
@@ -2059,6 +2141,36 @@ mod tests {
         h.run();
         h.get_by_label("Grupos nos últimos 7 dias");
         h.get_by_label("50min (0min no total)");
+    }
+
+    #[test]
+    fn descricao_e_editada_nos_ajustes_e_aparece_no_timer() {
+        let (mut h, sent, tx) = window(Tab::Settings);
+        h.get_all_by_label("Adicionar descrição")
+            .next()
+            .unwrap()
+            .click();
+        h.run();
+        h.state_mut().note.as_mut().unwrap().1 = "Capítulo 2".into();
+        h.run();
+        h.get_by_label("Salvar").click();
+        h.run();
+        let subject = snapshot().config.materias[0].clone();
+        let expected = Request::SetNote(subject.clone(), "Capítulo 2".into());
+        assert_eq!(*sent.borrow(), [expected]);
+        assert!(h.state().note.is_none());
+        let mut changed = snapshot();
+        changed.config.set_note(&subject, "Capítulo 2");
+        tx.send(changed).unwrap();
+        h.state_mut().tab = Tab::Timer;
+        h.run();
+        h.get_by_label("Capítulo 2").click();
+        h.run();
+        assert_eq!(h.state().tab, Tab::Settings);
+        h.get_by_label("Cancelar").click();
+        h.run();
+        assert!(h.state().note.is_none());
+        assert_eq!(sent.borrow().len(), 1);
     }
 
     #[test]
