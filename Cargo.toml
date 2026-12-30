@@ -1,0 +1,27 @@
+[package]
+name = "pomodoro"
+version = "1.0.0"
+authors = ["Lucas Renan Cardoso Vidal"]
+edition = "2024"
+rust-version = "1.89"
+description = "Pomodoro com janela e ícone na bandeja, com registro de estudo por matéria"
+
+[dependencies]
+chrono = { version = "0.4.46", features = ["serde"] }
+eframe = { version = "0.33.3", default-features = false, features = ["glow", "wayland", "x11", "default_fonts", "accesskit"] }
+ksni = { version = "0.4.0", default-features = false, features = ["blocking", "tokio"] }
+log = { version = "0.4.35", features = ["std"] }
+notify-rust = "4.19.1"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+signal-hook = "0.4.7"
+toml = "1.2.3"
+zbus = { version = "5.19.2", default-features = false, features = ["blocking-api", "tokio"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+
+[dev-dependencies]
+egui_kittest = { version = "0.33", default-features = false }

@@ -1,0 +1,353 @@
+//! Configuração em TOML, editável pelo menu ou à mão.
+
+use std::path::Path;
+use std::time::Duration;
+use std::{fs, io};
+
+use serde::{Deserialize, Serialize};
+
+use crate::agenda::{self, Slot};
+use crate::i18n::{Language, Text, pick};
+use crate::timer::Durations;
+
+const DEFAULT_SUBJECTS: [Text; 4] = [
+    ("Estudo", "Study"),
+    ("Leitura", "Reading"),
+    ("Exercícios", "Exercises"),
+    ("Projeto", "Project"),
+];
+
+/// Horas que se quer estudar de uma matéria.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Goal {
+    pub materia: String,
+    pub horas: u32,
+    /// Recomeça toda segunda-feira. Se falso, vale para todo o histórico.
+    #[serde(default)]
+    pub por_semana: bool,
+}
+
+pub const MAX_GOAL_HOURS: u32 = 1000;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub foco_min: u32,
+    pub pausa_curta_min: u32,
+    pub pausa_longa_min: u32,
+    pub focos_por_ciclo: u32,
+    pub meta_diaria_min: u32,
+    pub iniciar_automaticamente: bool,
+    pub som: bool,
+    pub efeito_fogo: bool,
+    pub lembrete_ofensiva: bool,
+    pub aviso_agenda: bool,
+    pub idioma: Language,
+    /// A matéria atual acompanha os horários do cronograma.
+    pub seguir_agenda: bool,
+    pub materia_atual: String,
+    pub materias: Vec<String>,
+    /// Matérias que o usuário tirou da tela de conquistas. O tempo delas
+    /// continua no histórico e no total.
+    pub conquistas_removidas: Vec<String>,
+    pub metas: Vec<Goal>,
+    pub cronograma: Vec<Slot>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            foco_min: 25,
+            pausa_curta_min: 5,
+            pausa_longa_min: 15,
+            focos_por_ciclo: 4,
+            meta_diaria_min: 120,
+            iniciar_automaticamente: false,
+            som: true,
+            efeito_fogo: true,
+            lembrete_ofensiva: true,
+            materia_atual: pick(DEFAULT_SUBJECTS[0]).into(),
+            materias: DEFAULT_SUBJECTS.iter().map(|s| pick(*s).into()).collect(),
+            conquistas_removidas: Vec::new(),
+            metas: Vec::new(),
+            aviso_agenda: true,
+            idioma: Language::Auto,
+            seguir_agenda: false,
+            cronograma: Vec::new(),
+        }
+    }
+}
+
+impl Config {
+    /// Lê a configuração. Se o arquivo não existir, devolve o padrão.
+    pub fn load(path: &Path) -> Result<Self, String> {
+        match fs::read_to_string(path) {
+            Ok(text) => Self::parse(&text),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    fn parse(text: &str) -> Result<Self, String> {
+        toml::from_str::<Self>(text)
+            .map_err(|e| e.to_string())?
+            .validated()
+    }
+
+    /// Confere os limites e arruma a lista de matérias.
+    pub fn validated(self) -> Result<Self, String> {
+        let mut config = self;
+        for (name, value) in [
+            ("foco_min", config.foco_min),
+            ("pausa_curta_min", config.pausa_curta_min),
+            ("pausa_longa_min", config.pausa_longa_min),
+        ] {
+            if !(1..=600).contains(&value) {
+                return Err(tf!(
+                    "{name} deve estar entre 1 e 600",
+                    "{name} must be between 1 and 600"
+                ));
+            }
+        }
+        if !(1..=20).contains(&config.focos_por_ciclo) {
+            return Err(t!(
+                "focos_por_ciclo deve estar entre 1 e 20",
+                "focos_por_ciclo must be between 1 and 20"
+            )
+            .into());
+        }
+        let mut subjects: Vec<String> = Vec::new();
+        for subject in config.materias.iter().map(|s| clean_subject(s)) {
+            if !subject.is_empty() && !subjects.contains(&subject) {
+                subjects.push(subject);
+            }
+        }
+        let Some(first) = subjects.first() else {
+            return Err(t!(
+                "a lista de matérias está vazia",
+                "the subject list is empty"
+            )
+            .into());
+        };
+        config.materia_atual = clean_subject(&config.materia_atual);
+        if !subjects.contains(&config.materia_atual) {
+            config.materia_atual = first.clone();
+        }
+        config.materias = subjects;
+        let mut goals: Vec<Goal> = Vec::new();
+        for mut goal in config.metas {
+            goal.materia = clean_subject(&goal.materia);
+            if !(1..=MAX_GOAL_HOURS).contains(&goal.horas) {
+                return Err(tf!(
+                    "a meta de {} deve ter de 1 a {MAX_GOAL_HOURS} horas",
+                    "the goal for {} must be 1 to {MAX_GOAL_HOURS} hours",
+                    goal.materia
+                ));
+            }
+            // Uma meta por matéria, e só das que estão na lista.
+            let repeated = goals.iter().any(|g| g.materia == goal.materia);
+            if !repeated && config.materias.contains(&goal.materia) {
+                goals.push(goal);
+            }
+        }
+        config.metas = goals;
+        // Uma matéria que voltou para a lista volta também às conquistas.
+        let subjects = &config.materias;
+        config
+            .conquistas_removidas
+            .retain(|s| !subjects.contains(s));
+        for slot in &mut config.cronograma {
+            slot.materia = clean_subject(&slot.materia);
+            if !slot.is_valid() {
+                return Err(tf!(
+                    "horário inválido no cronograma: {} {} ({})",
+                    "invalid time slot in the schedule: {} {} ({})",
+                    slot.dia,
+                    slot.inicio,
+                    slot.materia
+                ));
+            }
+        }
+        let subjects = &config.materias;
+        config.cronograma.retain(|s| subjects.contains(&s.materia));
+        agenda::sort(&mut config.cronograma);
+        Ok(config)
+    }
+
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        // Grava ao lado e renomeia, para nunca deixar um arquivo pela metade.
+        let temp = path.with_extension("toml.tmp");
+        fs::write(&temp, self.to_toml())?;
+        fs::rename(temp, path)
+    }
+
+    fn to_toml(&self) -> String {
+        let quote = |s: &str| toml::Value::String(s.into()).to_string();
+        let subjects: String = self
+            .materias
+            .iter()
+            .map(|s| format!("    {},\n", quote(s)))
+            .collect();
+        let removed = self.conquistas_removidas.iter().map(|s| quote(s));
+        let removed: Vec<String> = removed.collect();
+        let goals: String = self
+            .metas
+            .iter()
+            .map(|g| {
+                format!(
+                    "\n[[metas]]\nmateria = {}\nhoras = {}\npor_semana = {}\n",
+                    quote(&g.materia),
+                    g.horas,
+                    g.por_semana
+                )
+            })
+            .collect();
+        let slots: String = self
+            .cronograma
+            .iter()
+            .map(|s| {
+                format!(
+                    "\n[[cronograma]]\ndia = {}\ninicio = {}\nminutos = {}\nmateria = {}\n",
+                    quote(&s.dia),
+                    quote(&s.inicio),
+                    s.minutos,
+                    quote(&s.materia)
+                )
+            })
+            .collect();
+        format!(
+            "# Pomodoro. As mudanças são aplicadas assim que você salva.\n\
+             # O app regrava este arquivo: comentários seus serão perdidos.\n\n\
+             # Durações em minutos (1 a 600)\n\
+             foco_min = {}\n\
+             pausa_curta_min = {}\n\
+             pausa_longa_min = {}\n\n\
+             # Focos completos até a pausa longa\n\
+             focos_por_ciclo = {}\n\n\
+             # Meta de estudo por dia, em minutos (0 desativa)\n\
+             meta_diaria_min = {}\n\n\
+             # Começar a próxima etapa sem esperar um clique\n\
+             iniciar_automaticamente = {}\n\
+             som = {}\n\
+             # Chamas no anel do timer durante o foco\n\
+             efeito_fogo = {}\n\
+             # Avisar às 20h se a ofensiva estiver em risco\n\
+             lembrete_ofensiva = {}\n\
+             # Avisar no começo de cada horário do cronograma\n\
+             aviso_agenda = {}\n\
+             # Idioma / Language: \"auto\", \"pt\", \"en\"\n\
+             idioma = \"{}\"\n\
+             # Escolher a matéria pelo cronograma do dia\n\
+             seguir_agenda = {}\n\n\
+             materia_atual = {}\n\
+             materias = [\n{}]\n\n\
+             # Matérias tiradas da tela de conquistas (o histórico fica)\n\
+             conquistas_removidas = [{}]\n\n\
+             # Horas a estudar de cada matéria, por semana ou no total\n{}\n\
+             # Cronograma: dia de \"seg\" a \"dom\"\n{}",
+            self.foco_min,
+            self.pausa_curta_min,
+            self.pausa_longa_min,
+            self.focos_por_ciclo,
+            self.meta_diaria_min,
+            self.iniciar_automaticamente,
+            self.som,
+            self.efeito_fogo,
+            self.lembrete_ofensiva,
+            self.aviso_agenda,
+            self.idioma.code(),
+            self.seguir_agenda,
+            quote(&self.materia_atual),
+            subjects,
+            removed.join(", "),
+            goals,
+            slots,
+        )
+    }
+
+    pub fn durations(&self) -> Durations {
+        let minutes = |m: u32| Duration::from_secs(u64::from(m) * 60);
+        Durations {
+            focus: minutes(self.foco_min),
+            short_break: minutes(self.pausa_curta_min),
+            long_break: minutes(self.pausa_longa_min),
+            cycle: self.focos_por_ciclo,
+        }
+    }
+}
+
+/// Tira quebras de linha e espaços repetidos.
+pub fn clean_subject(name: &str) -> String {
+    name.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grava_e_le_de_volta() {
+        let config = Config {
+            foco_min: 50,
+            som: false,
+            materia_atual: "Lab. \"RLC\" \\ C:".into(),
+            materias: vec!["Física".into(), "Lab. \"RLC\" \\ C:".into()],
+            metas: vec![Goal {
+                materia: "Lab. \"RLC\" \\ C:".into(),
+                horas: 12,
+                por_semana: true,
+            }],
+            cronograma: vec![Slot::new(5, 480, 90, "Física")],
+            conquistas_removidas: vec!["Antiga \"1\"".into(), "Outra".into()],
+            ..Config::default()
+        };
+        assert_eq!(Config::parse(&config.to_toml()).unwrap(), config);
+    }
+
+    #[test]
+    fn campos_ausentes_usam_o_padrao() {
+        let config = Config::parse("foco_min = 40").unwrap();
+        assert_eq!(config.foco_min, 40);
+        assert_eq!(config.pausa_curta_min, 5);
+    }
+
+    #[test]
+    fn rejeita_valores_invalidos() {
+        for text in [
+            "foco_min = 0",
+            "pausa_longa_min = 9999",
+            "focos_por_ciclo = 0",
+            "materias = [\" \"]",
+            "[[metas]]\nmateria = 'Estudo'\nhoras = 0",
+            "[[cronograma]]\ndia = 'segunda'\ninicio = '19:00'\nminutos = 60\nmateria = 'Estudo'",
+            "foco_mim = 25",
+            "foco_min = ",
+        ] {
+            assert!(Config::parse(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn metas_repetidas_ou_de_materias_removidas_somem() {
+        let goal = |name: &str, hours| Goal {
+            materia: name.into(),
+            horas: hours,
+            por_semana: false,
+        };
+        let config = Config {
+            metas: vec![goal("Estudo", 5), goal("Sumiu", 5), goal(" Estudo ", 9)],
+            ..Config::default()
+        };
+        assert_eq!(config.validated().unwrap().metas, [goal("Estudo", 5)]);
+    }
+
+    #[test]
+    fn materia_desconhecida_vira_a_primeira() {
+        let config = Config::parse("materia_atual = 'X'\nmaterias = ['A', 'B', 'A']").unwrap();
+        assert_eq!(config.materia_atual, "A");
+        assert_eq!(config.materias, ["A", "B"]);
+    }
+}

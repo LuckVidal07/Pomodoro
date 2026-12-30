@@ -1,0 +1,136 @@
+# Pomodoro
+
+[English](README.en.md)
+
+Pomodoro em Rust com janela própria e ícone na bandeja do sistema. Registra
+quanto você estudou de cada matéria. Funciona no KDE Plasma e em outros painéis
+com suporte a StatusNotifierItem (no GNOME, exige a extensão AppIndicator).
+
+## Instalar
+
+    ./instalar.sh
+
+Precisa do [Rust](https://rustup.rs) 1.89 ou mais novo. Instala em
+`~/.local/bin`, sem sudo, e cria o atalho no menu de aplicativos.
+
+## Idioma
+
+Português e inglês. O app começa no idioma do sistema; para trocar, use
+**Ajustes > Idioma / Language** ou, na bandeja, **Opções > Idioma / Language**.
+Os nomes das suas matérias não são traduzidos.
+
+## Usar
+
+A janela tem seis abas: **Timer**, **Agenda**, **Progresso**, **Conquistas**, **Dicas** e
+**Ajustes** (durações, metas, som, matérias e início junto com o PC). A barra de espaço inicia ou
+pausa. Fechar a janela não para o timer: ele continua na bandeja.
+
+| No ícone da bandeja | Resultado |
+| --- | --- |
+| Clique esquerdo | Abre a janela ou a traz para a frente |
+| Clique do meio | Inicia ou pausa |
+| Clique direito | Abre o menu |
+| Mouse em cima | Tempo, matéria e total do dia |
+
+O ícone mostra os minutos restantes, no estilo da barra de menus do macOS: na cor
+do texto do painel durante o foco, verde na pausa curta, azul na pausa longa e
+apagado quando pausado.
+
+As cores da janela e do ícone vêm do esquema de cores do KDE, claro ou escuro, e
+mudam junto com ele.
+
+`pomodoro --resumo` mostra as estatísticas no terminal.
+
+Durante o foco, o anel do timer queima como um pavio, e o fogo cresce conforme o
+tempo passa. Para desligar: **Ajustes > Fogo no anel durante o foco**.
+
+## Horas por matéria
+
+Em **Ajustes > Matérias**, defina quantas horas estudar de cada uma, por semana
+(recomeça na segunda-feira) ou no total (conta todo o histórico). O tempo que
+falta aparece no Timer, no Progresso, no menu da bandeja e nas notificações.
+
+## Registro de erros
+
+O app anota erros, travamentos e a abertura e o fechamento da janela em
+`~/.local/state/pomodoro/registro.log`. Para abrir: **Ajustes > Sobre** ou, na
+bandeja, **Opções > Registro de erros**. O arquivo não traz nomes de matérias e
+fica pequeno: ao chegar a 256 KB, vira `registro.antigo.log` e começa outro.
+
+## Agenda
+
+Monte o cronograma da semana com dia, horário, duração e matéria. No começo de
+cada horário, um aviso traz o botão "Começar", que já inicia o foco da matéria.
+Ele só chega com o app aberto e pode ser desligado nos Ajustes.
+
+No **Timer**, escolha entre **Matéria livre**, em que você decide o que estudar,
+e **Seguir agenda**, em que a matéria muda sozinha: vale o horário em curso ou,
+fora dele, o primeiro do dia ainda não cumprido. Um foco já começado nunca troca
+de matéria, e escolher uma matéria à mão volta para o modo livre.
+
+O mesmo modo fica no menu da bandeja, em **Matéria > Seguir a agenda**. Com ele
+ligado, o menu mostra os horários de hoje e a situação de cada um. Sem nada
+marcado, o app avisa e oferece montar a agenda.
+
+## Conquistas
+
+Cada matéria tem um nível de maestria pelo tempo estudado: Iniciante, Aprendiz
+(5h), Praticante (20h), Avançado (50h), Especialista (100h) e Mestre (200h). Há
+também medalhas pelo recorde de ofensiva e pelo total de horas. Tudo é calculado
+do histórico, então vale para o que já foi estudado e volta com um backup.
+
+Remover uma matéria da lista não apaga a conquista dela. Se quiser, use **Remover
+conquista** no próprio cartão: ela sai da tela, mas o tempo continua no histórico
+e dá para trazê-la de volta.
+
+## Ofensiva
+
+Cada dia com pelo menos 1 minuto de foco soma um dia à ofensiva. A cada 7 dias
+seguidos você ganha um bloqueio (guarda até 2), usado sozinho quando um dia passa
+sem estudo: a contagem não sobe, mas também não zera. Às 20h, um aviso lembra se
+ainda falta estudar; ele pode ser desligado nos Ajustes.
+
+A chama muda de expressão: dorme antes da primeira ofensiva, espera, chora à
+noite se ainda falta estudar, fica concentrada durante o foco e comemora depois.
+Se um bloqueio salvou o dia anterior, ela aparece congelada até o próximo
+estudo. Se a ofensiva zerou, aparece apagada.
+
+## Backup
+
+Em **Ajustes > Backup**, "Exportar" guarda o tempo estudado, as matérias, as
+metas e a agenda em um arquivo `.json`, e "Importar" soma esse arquivo aos dados atuais. Importar duas
+vezes não duplica nada. Durações, meta e outros ajustes não vão no arquivo, e o
+foco em andamento só entra depois de terminar.
+
+## O que conta como estudo
+
+- Só o tempo de foco conta; pausas não.
+- Foco interrompido entra no histórico a partir de 1 minuto, mas não conta como
+  pomodoro completo.
+- Trocar de matéria no meio do foco divide o tempo entre as duas.
+- Com o PC suspenso, o relógio para.
+
+## Arquivos
+
+- `~/.config/pomodoro/config.toml`: durações, meta diária e matérias.
+  Mudanças valem assim que você salva.
+- `~/.local/share/pomodoro/historico.csv`: histórico, abre em planilhas.
+
+## Desinstalar
+
+Saia do app e apague:
+
+- `~/.local/bin/pomodoro`
+- `~/.local/share/applications/pomodoro.desktop`
+- `~/.local/share/icons/hicolor/scalable/apps/pomodoro-chama.svg`
+- `~/.config/autostart/pomodoro.desktop`, se existir
+
+## Autor
+
+Lucas Renan Cardoso Vidal
+
+## Organização do código
+
+O app da bandeja guarda todo o estado. A janela é outro processo do mesmo
+programa e conversa com ele por um socket Unix (`src/ipc.rs`). Os textos ficam no
+código com os dois idiomas lado a lado (`src/i18n.rs`).

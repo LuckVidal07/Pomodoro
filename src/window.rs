@@ -1,0 +1,1947 @@
+//! A janela do app. Não guarda estado próprio do timer: desenha o último
+//! `Snapshot` recebido e envia pedidos de volta.
+
+mod achievements;
+mod agenda;
+mod tips;
+
+use std::cell::Cell;
+use std::error::Error;
+use std::process::Command;
+use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, OnceLock};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use chrono::{Datelike, Local, Timelike};
+use eframe::egui::{
+    self, Align, Align2, Button, CentralPanel, Color32, ComboBox, Context, CornerRadius,
+    CursorIcon, DragValue, FontData, FontDefinitions, FontFamily, FontId, Frame, Key, Layout,
+    Margin, Painter, Pos2, Rect, Response, RichText, ScrollArea, Sense, Shape, Stroke, TextEdit,
+    Ui, Vec2, ViewportBuilder, ViewportCommand, pos2, vec2,
+};
+
+use crate::agenda::weekday_name;
+use crate::app::{PRESETS, count};
+use crate::config::{Config, Goal, MAX_GOAL_HOURS};
+use crate::fire::{self, Fire};
+use crate::history::format_duration;
+use crate::i18n::{self, Language, pick};
+use crate::ipc::{Connection, Event, GoalProgress, Request, Snapshot, Tab};
+use crate::mascot::{ICE, Mood, paint_flame, paint_mascot, paint_snowflake};
+use crate::streak::{DayStatus, FREEZE_EVERY, MAX_FREEZES, Streak};
+use crate::system::{APP_ID, APP_NAME, AUTHOR, VERSION};
+use crate::theme::{Rgb, Theme, Watcher, mix};
+use crate::timer::Phase;
+
+/// Cores derivadas do tema do KDE.
+#[derive(Clone, Copy)]
+struct Palette {
+    bg: Color32,
+    card: Color32,
+    /// Campos de texto e trilhos.
+    well: Color32,
+    raised: Color32,
+    hover: Color32,
+    text: Color32,
+    muted: Color32,
+    accent: Color32,
+    on_accent: Color32,
+    /// O destaque, clareado ou escurecido até ser visível sobre um cartão.
+    mark: Color32,
+    phases: [Color32; 3],
+}
+
+impl Palette {
+    fn new(t: &Theme) -> Self {
+        let color = |[r, g, b]: Rgb| Color32::from_rgb(r, g, b);
+        let tone = |amount| color(mix(t.window, t.text, amount));
+        let card = tone(0.05);
+        let mark = (0..=10)
+            .map(|step| color(mix(t.accent, t.text, step as f32 / 10.0)))
+            .find(|c| contrast(*c, card) >= 3.0)
+            .unwrap_or(color(t.text));
+        Self {
+            bg: color(t.window),
+            card,
+            well: color(t.view),
+            raised: tone(0.15),
+            hover: tone(0.23),
+            text: color(t.text),
+            muted: color(mix(t.muted, t.text, 0.25)),
+            accent: color(t.accent),
+            on_accent: color(t.on_accent),
+            mark,
+            phases: [Phase::Focus, Phase::ShortBreak, Phase::LongBreak].map(|p| color(t.phase(p))),
+        }
+    }
+}
+
+/// Contraste entre duas cores opacas, de 1 a 21 (WCAG).
+fn contrast(a: Color32, b: Color32) -> f32 {
+    let luminance = |c: Color32| {
+        let c = egui::Rgba::from(c); // já em luz linear
+        0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b()
+    };
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+thread_local! {
+    static PALETTE: Cell<Palette> = Cell::new(Palette::new(&Theme::default()));
+}
+
+fn pal() -> Palette {
+    PALETTE.get()
+}
+
+const RADIUS: CornerRadius = CornerRadius::same(10);
+const BUTTON_RADIUS: CornerRadius = CornerRadius::same(7);
+/// Largura máxima do conteúdo, para não esticar em janelas grandes.
+const MAX_WIDTH: f32 = 440.0;
+const TAB_FONT: f32 = 14.0;
+const PICKER_WIDTH: f32 = 260.0;
+
+pub fn run(mut connection: Connection, mut tab: Tab) -> Result<(), Box<dyn Error>> {
+    let send = connection.sender()?;
+    let first = loop {
+        match connection.next()? {
+            Event::State(snapshot) => break *snapshot,
+            Event::Show(new) => tab = new,
+            // Já havia uma janela, que veio para a frente.
+            Event::Close => return Ok(()),
+        }
+    };
+    let (tx, rx) = channel();
+    let (tab_tx, tab_rx) = channel();
+    i18n::set(first.config.idioma);
+    let options = eframe::NativeOptions {
+        viewport: ViewportBuilder::default()
+            .with_app_id(APP_ID)
+            .with_title(APP_NAME)
+            .with_inner_size([440.0, 660.0])
+            .with_min_inner_size([400.0, 600.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        APP_NAME,
+        options,
+        Box::new(move |cc| {
+            let watcher = Watcher::new();
+            apply_style(&cc.egui_ctx, watcher.theme());
+            let ctx = cc.egui_ctx.clone();
+            thread::spawn(move || {
+                loop {
+                    let sent = match connection.next() {
+                        Ok(Event::State(snapshot)) => tx.send(*snapshot).is_ok(),
+                        Ok(Event::Show(tab)) => tab_tx.send(tab).is_ok(),
+                        Ok(Event::Close) | Err(_) => break,
+                    };
+                    if !sent {
+                        return;
+                    }
+                    ctx.request_repaint();
+                }
+                // Soltar `tx` avisa a janela de que é hora de fechar.
+                drop(tx);
+                ctx.request_repaint();
+                // Minimizada ou coberta, a janela não é redesenhada e não veria
+                // o aviso: encerra mesmo assim, para não ficar esquecida.
+                thread::sleep(Duration::from_secs(1));
+                log::info!(
+                    "{}",
+                    tf!(
+                        "Janela encerrada fora da tela",
+                        "Window closed while off screen"
+                    )
+                );
+                std::process::exit(0);
+            });
+            Ok(Box::new(Window {
+                watcher: Some(watcher),
+                tabs: tab_rx,
+                ..Window::new(first, rx, tab, Box::new(send))
+            }))
+        }),
+    )?;
+    Ok(())
+}
+
+struct Window {
+    state: Snapshot,
+    received: Instant,
+    updates: Receiver<Snapshot>,
+    /// Abas pedidas pela bandeja.
+    tabs: Receiver<Tab>,
+    send: Box<dyn Fn(Request)>,
+    tab: Tab,
+    /// Ajustes em edição, enviados quando o usuário solta o controle.
+    draft: Config,
+    new_subject: String,
+    /// Dia da semana, com 0 na segunda-feira.
+    today: usize,
+    slot: agenda::Draft,
+    /// Quantas vezes pediu outra dica.
+    tip_offset: usize,
+    /// Ausente nos testes, que não dependem do tema do usuário.
+    watcher: Option<Watcher>,
+}
+
+impl Window {
+    fn new(
+        state: Snapshot,
+        updates: Receiver<Snapshot>,
+        tab: Tab,
+        send: Box<dyn Fn(Request)>,
+    ) -> Self {
+        let today = weekday();
+        Self {
+            today,
+            slot: agenda::Draft::new(today),
+            tip_offset: 0,
+            draft: state.config.clone(),
+            state,
+            received: Instant::now(),
+            updates,
+            tabs: channel().1,
+            send,
+            tab,
+            new_subject: String::new(),
+            watcher: None,
+        }
+    }
+
+    fn receive(&mut self, ctx: &Context) {
+        use std::sync::mpsc::TryRecvError;
+        if let Some(tab) = self.tabs.try_iter().last() {
+            self.tab = tab;
+        }
+        loop {
+            match self.updates.try_recv() {
+                Ok(state) => {
+                    i18n::set(state.config.idioma);
+                    // Só troca o rascunho se os ajustes mudaram de fato no app.
+                    if state.config != self.state.config {
+                        self.draft = state.config.clone();
+                    }
+                    self.state = state;
+                    self.received = Instant::now();
+                }
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => {
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                    return;
+                }
+            }
+        }
+    }
+
+    fn remaining(&self) -> Duration {
+        let left = Duration::from_millis(self.state.remaining_ms);
+        if self.state.running {
+            left.saturating_sub(self.received.elapsed())
+        } else {
+            left
+        }
+    }
+
+    fn mood(&self) -> Mood {
+        let s = &self.state;
+        let focusing = s.running && s.phase == Phase::Focus;
+        let goal = u64::from(s.config.meta_diaria_min) * 60;
+        let goal_met = goal > 0 && s.today_seconds >= goal;
+        Mood::new(&s.streak, focusing, goal_met, Local::now().hour())
+    }
+
+    fn goal_of(&self, subject: &str) -> Option<&GoalProgress> {
+        self.state.goals.iter().find(|g| g.goal.materia == subject)
+    }
+
+    fn phase_color(&self) -> Color32 {
+        match self.state.phase {
+            Phase::Focus => pal().phases[0],
+            Phase::ShortBreak => pal().phases[1],
+            Phase::LongBreak => pal().phases[2],
+        }
+    }
+
+    fn ui(&mut self, ctx: &Context) {
+        self.receive(ctx);
+        self.today = weekday();
+        if let Some(watcher) = &mut self.watcher
+            && watcher.refresh()
+        {
+            apply_style(ctx, watcher.theme());
+        }
+        if self.state.running {
+            ctx.request_repaint_after(Duration::from_millis(200));
+        }
+        // Espaço só serve de atalho quando nenhum controle está com o foco.
+        let nothing_focused = ctx.memory(|m| m.focused().is_none());
+        if nothing_focused && ctx.input(|i| i.key_pressed(Key::Space)) {
+            (self.send)(Request::Toggle);
+        }
+        let frame = Frame::new().fill(pal().bg).inner_margin(Margin::same(20));
+        CentralPanel::default().frame(frame).show(ctx, |ui| {
+            let side = ((ui.available_width() - MAX_WIDTH) / 2.0).max(0.0);
+            let rect = ui.available_rect_before_wrap().shrink2(vec2(side, 0.0));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                self.tab_bar(ui);
+                ui.add_space(16.0);
+                match self.tab {
+                    Tab::Timer => self.timer_tab(ui),
+                    Tab::Agenda => self.agenda_tab(ui),
+                    Tab::Stats => self.stats_tab(ui),
+                    Tab::Achievements => self.achievements_tab(ui),
+                    Tab::Tips => self.tips_tab(ui),
+                    Tab::Settings => self.settings_tab(ui),
+                }
+            });
+        });
+    }
+
+    /// Controle segmentado, como os do macOS.
+    fn tab_bar(&mut self, ui: &mut Ui) {
+        let frame = Frame::new()
+            .fill(pal().well)
+            .corner_radius(9)
+            .inner_margin(Margin::same(3));
+        frame.show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.0;
+                ui.spacing_mut().button_padding.x = 2.0;
+                // Os nomes têm tamanhos bem diferentes: cada aba ocupa o seu
+                // texto mais uma parte igual do espaço que sobra.
+                let text_width = |tab: Tab| {
+                    let font = FontId::proportional(TAB_FONT);
+                    let text = tab.label().to_string();
+                    ui.fonts_mut(|f| f.layout_no_wrap(text, font, Color32::WHITE).size().x)
+                };
+                let widths = Tab::ALL.map(text_width);
+                let gaps = 3.0 * (Tab::ALL.len() - 1) as f32;
+                let spare = ui.available_width() - gaps - widths.iter().sum::<f32>();
+                let spare = (spare / Tab::ALL.len() as f32).floor();
+                for (tab, width) in Tab::ALL.into_iter().zip(widths) {
+                    let width = width + spare;
+                    let selected = self.tab == tab;
+                    let color = if selected { pal().text } else { pal().muted };
+                    let text = RichText::new(tab.label()).size(TAB_FONT).color(color);
+                    let button = Button::selectable(selected, text)
+                        .fill(if selected { pal().hover } else { pal().well })
+                        .corner_radius(BUTTON_RADIUS)
+                        .min_size(vec2(width, 28.0));
+                    if ui.add(button).clicked() {
+                        self.tab = tab;
+                    }
+                }
+            });
+        });
+    }
+
+    // --- Timer ---
+
+    fn timer_tab(&mut self, ui: &mut Ui) {
+        ui.vertical_centered(|ui| {
+            self.follow_switch(ui);
+            ui.add_space(2.0);
+            if self.state.config.seguir_agenda {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                self.followed_slot(ui);
+            } else {
+                ui.horizontal(|ui| {
+                    ui.add_space((ui.available_width() - PICKER_WIDTH) / 2.0);
+                    self.subject_picker(ui);
+                });
+                self.subject_goal(ui);
+            }
+            // O anel usa o que sobra depois dos controles.
+            let size = (ui.available_height() - 205.0).clamp(150.0, 320.0);
+            ui.add_space(6.0);
+            self.ring(ui, size);
+            ui.add_space(16.0);
+            self.controls(ui);
+        });
+        ui.with_layout(Layout::bottom_up(Align::Min), |ui| self.today(ui));
+    }
+
+    /// Escolha entre uma matéria qualquer e a que a agenda pedir.
+    fn follow_switch(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.add_space((ui.available_width() - PICKER_WIDTH) / 2.0);
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let following = self.state.config.seguir_agenda;
+            for (follow, name) in [
+                (false, t!("Matéria livre", "Free choice")),
+                (true, t!("Seguir agenda", "Follow schedule")),
+            ] {
+                let p = pal();
+                let selected = following == follow;
+                let color = if selected { p.on_accent } else { p.text };
+                let text = RichText::new(name).size(14.0).color(color);
+                let button = Button::selectable(selected, text)
+                    .fill(if selected { p.accent } else { p.raised })
+                    .frame_when_inactive(true)
+                    .corner_radius(BUTTON_RADIUS)
+                    .min_size(vec2((PICKER_WIDTH - 4.0) / 2.0, 28.0));
+                if hand(ui.add(button)).clicked() && !selected {
+                    (self.send)(Request::FollowAgenda(follow));
+                }
+            }
+        });
+    }
+
+    fn subject_picker(&mut self, ui: &mut Ui) {
+        let current = &self.state.config.materia_atual;
+        let mut chosen = None;
+        ComboBox::from_id_salt("materia")
+            .width(PICKER_WIDTH)
+            .height(320.0)
+            .truncate()
+            .selected_text(current)
+            .show_ui(ui, |ui| {
+                for subject in &self.state.config.materias {
+                    if ui.selectable_label(subject == current, subject).clicked() {
+                        chosen = Some(subject.clone());
+                    }
+                }
+            })
+            .response
+            .on_hover_text(t!("Matéria", "Subject"));
+        if let Some(subject) = chosen {
+            (self.send)(Request::SelectSubject(subject));
+        }
+    }
+
+    /// O que falta da matéria escolhida, ou um atalho para definir a meta.
+    fn subject_goal(&mut self, ui: &mut Ui) {
+        let text = match self.goal_of(&self.state.config.materia_atual) {
+            Some(g) => tf!(
+                "{} de {}h {}",
+                "{} of {}h {}",
+                capitalize(&g.missing_text()),
+                g.goal.horas,
+                g.period()
+            ),
+            None => t!(
+                "Definir horas para esta matéria",
+                "Set hours for this subject"
+            )
+            .into(),
+        };
+        let text = RichText::new(text).size(14.0).color(pal().muted);
+        let link = Button::new(text).frame(false).min_size(vec2(0.0, 20.0));
+        if hand(ui.add(link)).clicked() {
+            self.tab = Tab::Settings;
+        }
+    }
+
+    fn ring(&self, ui: &mut Ui, size: f32) {
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+        let painter = ui.painter();
+        let center = rect.center();
+        let radius = size / 2.0 - fire::MARGIN * 0.8;
+        let paused = !self.state.running && !self.state.fresh;
+        let color = if paused {
+            pal().muted
+        } else {
+            self.phase_color()
+        };
+        let remaining = self.remaining();
+        let fraction = remaining.as_millis() as f32 / self.state.total_ms.max(1) as f32;
+
+        painter.circle_stroke(center, radius, Stroke::new(10.0_f32, pal().card));
+        paint_arc(
+            painter,
+            center,
+            radius,
+            fraction,
+            Stroke::new(10.0_f32, color),
+        );
+
+        let burning =
+            self.state.running && self.state.phase == Phase::Focus && self.state.config.efeito_fogo;
+        if burning {
+            Fire {
+                center,
+                radius,
+                half_width: 5.0,
+                remaining: fraction,
+                time: ui.input(|i| i.time) as f32,
+            }
+            .paint(painter);
+            ui.ctx().request_repaint_after(Duration::from_millis(33));
+        }
+
+        let label = match self.state.phase {
+            phase if paused => tf!("{} (pausado)", "{} (paused)", phase.label()),
+            phase => phase.label().into(),
+        };
+        let text = |offset: f32, text: String, font: FontId, color| {
+            let pos = center + vec2(0.0, offset * size);
+            painter.text(pos, Align2::CENTER_CENTER, text, font, color);
+        };
+        text(-0.2, label, FontId::proportional(16.0), pal().muted);
+        text(0.0, clock(remaining), bold(size * 0.22), pal().text);
+
+        // Uma bolinha por foco do ciclo; as cheias já foram concluídas.
+        let cycle = self.state.config.focos_por_ciclo;
+        let done = match self.state.phase {
+            Phase::LongBreak => cycle,
+            _ => self.state.cycle_position - 1,
+        };
+        let gap = 16.0_f32.min(size * 0.5 / cycle as f32);
+        for i in 0..cycle {
+            let x = (i as f32 - (cycle - 1) as f32 / 2.0) * gap;
+            let pos = center + vec2(x, 0.2 * size);
+            if i < done {
+                painter.circle_filled(pos, gap * 0.28, pal().phases[0]);
+            } else {
+                painter.circle_stroke(pos, gap * 0.25, Stroke::new(1.5_f32, pal().muted));
+            }
+        }
+    }
+
+    fn controls(&mut self, ui: &mut Ui) {
+        let label = match (self.state.running, self.state.fresh) {
+            (true, _) => t!("Pausar", "Pause"),
+            (_, true) => t!("Iniciar", "Start"),
+            _ => t!("Continuar", "Resume"),
+        };
+        let main = Button::new(RichText::new(label).font(bold(17.0)).color(pal().on_accent))
+            .fill(pal().accent)
+            .corner_radius(BUTTON_RADIUS)
+            .min_size(vec2(200.0, 40.0));
+        if hand(ui.add(main))
+            .on_hover_text(t!("Atalho: espaço", "Shortcut: space"))
+            .clicked()
+        {
+            (self.send)(Request::Toggle);
+        }
+        ui.add_space(8.0);
+        let actions = [
+            (t!("Reiniciar", "Restart"), Request::Restart),
+            (t!("Pular", "Skip"), Request::Skip),
+            ("+5 min", Request::Extend),
+        ];
+        const WIDTH: f32 = 92.0;
+        let gap = ui.spacing().item_spacing.x;
+        ui.horizontal(|ui| {
+            ui.add_space((ui.available_width() - 3.0 * WIDTH - 2.0 * gap) / 2.0);
+            for (label, request) in actions {
+                let button = Button::new(label)
+                    .corner_radius(BUTTON_RADIUS)
+                    .min_size(vec2(WIDTH, 34.0));
+                if hand(ui.add(button)).clicked() {
+                    (self.send)(request);
+                }
+            }
+        });
+    }
+
+    /// Progresso do dia. Desenhado de baixo para cima.
+    fn today(&self, ui: &mut Ui) {
+        let goal = u64::from(self.state.config.meta_diaria_min) * 60;
+        let studied = self.state.today_seconds;
+        if goal > 0 {
+            let fraction = (studied as f32 / goal as f32).min(1.0);
+            meter(ui, fraction, pal().mark);
+            ui.add_space(4.0);
+        }
+        ui.horizontal(|ui| {
+            let text = match goal {
+                0 => format_duration(studied),
+                g if studied >= g => tf!(
+                    "{} (meta batida!)",
+                    "{} (goal reached!)",
+                    format_duration(studied)
+                ),
+                g => tf!(
+                    "{} de {}",
+                    "{} of {}",
+                    format_duration(studied),
+                    format_duration(g)
+                ),
+            };
+            ui.label(RichText::new(t!("Hoje", "Today")).color(pal().muted));
+            ui.label(text);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let streak = &self.state.streak;
+                ui.label(RichText::new(streak.days.to_string()).font(bold(15.0)));
+                let (rect, response) = ui.allocate_exact_size(vec2(15.0, 20.0), Sense::hover());
+                small_flame(ui.painter(), rect, streak);
+                response.on_hover_text(if streak.frozen {
+                    t!("Ofensiva congelada", "Frozen streak")
+                } else {
+                    t!("Dias de ofensiva", "Streak days")
+                });
+                ui.add_space(4.0);
+                ui.label(RichText::new(pomodoros(self.state.today_pomodoros)).color(pal().muted));
+            });
+        });
+    }
+
+    // --- Estatísticas ---
+
+    fn stats_tab(&mut self, ui: &mut Ui) {
+        let s = &self.state;
+        ScrollArea::vertical().show(ui, |ui| {
+            card(ui, |ui| streak_card(ui, &s.streak, self.mood()));
+            ui.add_space(8.0);
+            ui.columns(3, |columns| {
+                let tiles = [
+                    (
+                        t!("Hoje", "Today"),
+                        format_duration(s.today_seconds),
+                        pomodoros(s.today_pomodoros),
+                    ),
+                    (
+                        t!("7 dias", "7 days"),
+                        format_duration(s.week_seconds),
+                        pomodoros(s.week_pomodoros),
+                    ),
+                    (
+                        t!("Recorde", "Record"),
+                        count(s.streak.best.into(), t!("dia", "day"), t!("dias", "days")),
+                        t!("de ofensiva", "streak").into(),
+                    ),
+                ];
+                for (ui, (title, value, note)) in columns.iter_mut().zip(tiles) {
+                    card(ui, |ui| {
+                        ui.label(RichText::new(title).size(13.0).color(pal().muted));
+                        ui.label(RichText::new(value).font(bold(22.0)));
+                        ui.label(RichText::new(note).size(13.0).color(pal().muted));
+                    });
+                }
+            });
+            ui.add_space(8.0);
+            if !s.goals.is_empty() {
+                card(ui, |ui| goals_card(ui, &s.goals));
+                ui.add_space(8.0);
+            }
+            card(ui, |ui| {
+                heading(ui, t!("Foco por dia", "Focus per day"));
+                ui.add_space(8.0);
+                self.week_chart(ui);
+            });
+            ui.add_space(8.0);
+            card(ui, |ui| {
+                heading(
+                    ui,
+                    t!("Matérias nos últimos 7 dias", "Subjects in the last 7 days"),
+                );
+                let max = s.week_subjects.first().map_or(1, |(_, secs)| *secs).max(1);
+                if s.week_subjects.is_empty() {
+                    ui.label(
+                        RichText::new(t!(
+                            "Seu primeiro foco aparece aqui quando terminar.",
+                            "Your first focus shows up here when it ends."
+                        ))
+                        .color(pal().muted),
+                    );
+                }
+                for (name, seconds) in &s.week_subjects {
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(RichText::new(format_duration(*seconds)).color(pal().muted));
+                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                ui.add(egui::Label::new(name).truncate());
+                            });
+                        });
+                    });
+                    bar(ui, *seconds as f32 / max as f32);
+                }
+            });
+            ui.add_space(12.0);
+            let button = Button::new(t!(
+                "Abrir histórico completo (CSV)",
+                "Open full history (CSV)"
+            ))
+            .corner_radius(BUTTON_RADIUS)
+            .min_size(vec2(0.0, 34.0));
+            if hand(ui.add(button)).clicked() {
+                (self.send)(Request::OpenHistory);
+            }
+        });
+    }
+
+    fn week_chart(&self, ui: &mut Ui) {
+        const HEIGHT: f32 = 150.0;
+        const LABELS: f32 = 22.0;
+        const TOP: f32 = 18.0;
+        let days = &self.state.days;
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
+        let plot = Rect::from_min_max(
+            pos2(rect.left(), rect.top() + TOP),
+            pos2(rect.right(), rect.bottom() - LABELS),
+        );
+        let goal = u64::from(self.state.config.meta_diaria_min) * 60;
+        let longest = days.iter().map(|d| d.seconds).max().unwrap_or(0);
+        let max = longest.max(goal).max(60) as f32;
+        let y = |seconds: u64| plot.bottom() - seconds as f32 / max * plot.height();
+        let painter = ui.painter().clone();
+        let slot = plot.width() / days.len().max(1) as f32;
+
+        for (i, day) in days.iter().enumerate() {
+            let column = Rect::from_min_size(
+                pos2(plot.left() + i as f32 * slot, rect.top()),
+                vec2(slot, HEIGHT),
+            );
+            let hover = ui.interact(column, ui.id().with((t!("dia", "day"), i)), Sense::hover());
+            let is_today = i + 1 == days.len();
+            if day.seconds > 0 {
+                let width = (slot * 0.5).min(24.0);
+                let bar = Rect::from_x_y_ranges(
+                    column.center().x - width / 2.0..=column.center().x + width / 2.0,
+                    y(day.seconds).min(plot.bottom() - 2.0)..=plot.bottom(),
+                );
+                let color = if hover.hovered() {
+                    pal().mark.lerp_to_gamma(pal().text, 0.3)
+                } else {
+                    pal().mark
+                };
+                let rounded = CornerRadius {
+                    nw: 4,
+                    ne: 4,
+                    sw: 0,
+                    se: 0,
+                };
+                painter.rect_filled(bar, rounded, color);
+            }
+            painter.text(
+                pos2(column.center().x, rect.bottom()),
+                Align2::CENTER_BOTTOM,
+                if is_today {
+                    t!("hoje", "today")
+                } else {
+                    &day.weekday
+                },
+                FontId::proportional(13.0),
+                if is_today { pal().text } else { pal().muted },
+            );
+            hover.on_hover_text(format!(
+                "{}, {}: {}",
+                day.weekday,
+                day.date,
+                format_duration(day.seconds)
+            ));
+        }
+        painter.hline(
+            plot.x_range(),
+            plot.bottom(),
+            Stroke::new(1.0_f32, pal().hover),
+        );
+        if goal > 0 {
+            let line = [pos2(plot.left(), y(goal)), pos2(plot.right(), y(goal))];
+            painter.extend(Shape::dashed_line(
+                &line,
+                Stroke::new(1.0_f32, pal().muted),
+                4.0,
+                4.0,
+            ));
+            painter.text(
+                line[0] - vec2(0.0, 2.0),
+                Align2::LEFT_BOTTOM,
+                tf!("meta {}", "goal {}", format_duration(goal)),
+                FontId::proportional(12.0),
+                pal().muted,
+            );
+        }
+    }
+
+    // --- Ajustes ---
+
+    fn settings_tab(&mut self, ui: &mut Ui) {
+        ScrollArea::vertical().show(ui, |ui| {
+            if !self.state.config_valid {
+                card(ui, |ui| {
+                    ui.label(RichText::new(t!("O arquivo de configuração tem um erro", "The settings file has an error")).strong());
+                    ui.label(
+                        RichText::new(t!("As mudanças valem só até fechar o app. Corrija o arquivo para voltar a salvar.", "Changes last only until the app closes. Fix the file to save again."))
+                            .color(pal().muted),
+                    );
+                });
+                ui.add_space(8.0);
+            }
+            card(ui, |ui| self.language(ui));
+            ui.add_space(8.0);
+            card(ui, |ui| self.rhythm_settings(ui));
+            ui.add_space(8.0);
+            card(ui, |ui| self.toggles(ui));
+            ui.add_space(8.0);
+            card(ui, |ui| self.subject_settings(ui));
+            ui.add_space(8.0);
+            card(ui, |ui| self.backup_settings(ui));
+            ui.add_space(8.0);
+            if card(ui, about) {
+                (self.send)(Request::OpenLog);
+            }
+        });
+        // Espera soltar o mouse ou terminar de digitar antes de enviar.
+        let editing = ui.input(|i| i.pointer.any_down()) || ui.ctx().wants_keyboard_input();
+        if !editing && self.draft != self.state.config {
+            (self.send)(Request::SetConfig(Box::new(self.draft.clone())));
+            // Evita reenviar a cada quadro enquanto a resposta não chega.
+            self.state.config = self.draft.clone();
+        }
+    }
+
+    fn rhythm_settings(&mut self, ui: &mut Ui) {
+        heading(ui, t!("Ritmo", "Pace"));
+        let d = &mut self.draft;
+        ui.horizontal_wrapped(|ui| {
+            for (name, focus, short, long) in PRESETS {
+                let selected =
+                    (d.foco_min, d.pausa_curta_min, d.pausa_longa_min) == (focus, short, long);
+                let color = if selected {
+                    pal().on_accent
+                } else {
+                    pal().text
+                };
+                let name = pick(name);
+                let text = RichText::new(format!("{name} {focus}/{short}")).color(color);
+                let button = Button::selectable(selected, text)
+                    .fill(if selected { pal().accent } else { pal().raised })
+                    .frame_when_inactive(true)
+                    .corner_radius(BUTTON_RADIUS)
+                    .min_size(vec2(0.0, 30.0));
+                if hand(ui.add(button)).clicked() {
+                    (d.foco_min, d.pausa_curta_min, d.pausa_longa_min) = (focus, short, long);
+                }
+            }
+        });
+        ui.add_space(4.0);
+        stepper(ui, t!("Foco", "Focus"), &mut d.foco_min, 5, 1..=600, " min");
+        stepper(
+            ui,
+            t!("Pausa curta", "Short break"),
+            &mut d.pausa_curta_min,
+            1,
+            1..=600,
+            " min",
+        );
+        stepper(
+            ui,
+            t!("Pausa longa", "Long break"),
+            &mut d.pausa_longa_min,
+            5,
+            1..=600,
+            " min",
+        );
+        stepper(
+            ui,
+            t!("Focos até a pausa longa", "Focuses until long break"),
+            &mut d.focos_por_ciclo,
+            1,
+            1..=20,
+            "",
+        );
+        stepper(
+            ui,
+            t!("Meta diária (0 desativa)", "Daily goal (0 turns it off)"),
+            &mut d.meta_diaria_min,
+            15,
+            0..=1440,
+            " min",
+        );
+        if !self.state.fresh {
+            let note = t!(
+                "A etapa em andamento mantém a duração atual.",
+                "The current stage keeps its length."
+            );
+            ui.label(RichText::new(note).size(13.0).color(pal().muted));
+        }
+    }
+
+    fn language(&mut self, ui: &mut Ui) {
+        // Nos dois idiomas, para quem abriu o app no idioma errado.
+        heading(ui, "Idioma / Language");
+        ui.horizontal(|ui| {
+            for language in Language::ALL {
+                let p = pal();
+                let selected = self.draft.idioma == language;
+                let color = if selected { p.on_accent } else { p.text };
+                let text = RichText::new(language.label()).color(color);
+                let button = Button::selectable(selected, text)
+                    .fill(if selected { p.accent } else { p.raised })
+                    .frame_when_inactive(true)
+                    .corner_radius(BUTTON_RADIUS)
+                    .min_size(vec2(0.0, 32.0));
+                if hand(ui.add(button)).clicked() {
+                    self.draft.idioma = language;
+                }
+            }
+        });
+    }
+
+    fn toggles(&mut self, ui: &mut Ui) {
+        switch(
+            ui,
+            &mut self.draft.som,
+            t!("Som ao terminar", "Sound when finished"),
+        );
+        switch(
+            ui,
+            &mut self.draft.efeito_fogo,
+            t!(
+                "Fogo no anel durante o foco",
+                "Fire on the ring while focusing"
+            ),
+        );
+        switch(
+            ui,
+            &mut self.draft.lembrete_ofensiva,
+            t!("Lembrar da ofensiva às 20h", "Streak reminder at 20:00"),
+        );
+        switch(
+            ui,
+            &mut self.draft.aviso_agenda,
+            t!("Avisar nos horários da agenda", "Notify at scheduled times"),
+        );
+        switch(
+            ui,
+            &mut self.draft.iniciar_automaticamente,
+            t!(
+                "Emendar as etapas sem perguntar",
+                "Start the next stage automatically"
+            ),
+        );
+        let mut autostart = self.state.autostart;
+        if switch(
+            ui,
+            &mut autostart,
+            t!("Abrir ao ligar o PC", "Open when the PC starts"),
+        ) {
+            self.state.autostart = autostart;
+            (self.send)(Request::SetAutostart(autostart));
+        }
+    }
+
+    fn backup_settings(&self, ui: &mut Ui) {
+        heading(ui, "Backup");
+        let note = t!(
+            "Guarda o tempo estudado, as matérias, as metas e a agenda em um arquivo. Importar soma ao que já está aqui, sem repetir nem apagar nada.",
+            "Saves your study time, subjects, goals and schedule to a file. Importing adds to what is already here, without repeating or deleting anything."
+        );
+        ui.label(RichText::new(note).size(13.0).color(pal().muted));
+        ui.horizontal(|ui| {
+            for (label, request) in [
+                (t!("Exportar…", "Export…"), Request::Export),
+                (t!("Importar…", "Import…"), Request::Import),
+            ] {
+                let button = Button::new(label)
+                    .corner_radius(BUTTON_RADIUS)
+                    .min_size(vec2(110.0, 32.0));
+                if hand(ui.add(button)).clicked() {
+                    (self.send)(request);
+                }
+            }
+        });
+    }
+
+    fn subject_settings(&mut self, ui: &mut Ui) {
+        heading(ui, t!("Matérias", "Subjects"));
+        ui.horizontal(|ui| {
+            let input = TextEdit::singleline(&mut self.new_subject)
+                .hint_text(RichText::new(t!("Nova matéria", "New subject")).color(pal().muted))
+                .margin(Margin::symmetric(10, 7))
+                .desired_width(ui.available_width() - 120.0);
+            let input = ui.add(input);
+            let enter = input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            let ready = !self.new_subject.trim().is_empty();
+            let button = Button::new(t!("Adicionar", "Add"))
+                .corner_radius(BUTTON_RADIUS)
+                .min_size(vec2(90.0, 32.0));
+            if (ui.add_enabled(ready, button).clicked() || enter) && ready {
+                (self.send)(Request::AddSubject(std::mem::take(&mut self.new_subject)));
+                input.request_focus();
+            }
+        });
+        let note = t!(
+            "Clique em \"definir\" ou arraste para escolher as horas a estudar de cada matéria. Zero remove a meta.",
+            "Click \"set\" or drag to choose how many hours to study each subject. Zero removes the goal."
+        );
+        ui.label(RichText::new(note).size(13.0).color(pal().muted));
+        let subjects = &self.state.config.materias;
+        for subject in subjects {
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let button = Button::new(
+                        RichText::new(t!("Remover", "Remove"))
+                            .size(13.0)
+                            .color(pal().muted),
+                    )
+                    .min_size(vec2(0.0, 30.0));
+                    let button = ui.add_enabled(subjects.len() > 1, button.frame(false));
+                    if hand(button)
+                        .on_hover_text(t!(
+                            "O histórico desta matéria é mantido",
+                            "This subject's history is kept"
+                        ))
+                        .clicked()
+                    {
+                        (self.send)(Request::RemoveSubject(subject.clone()));
+                    }
+                    if let Some(goal) = goal_editor(ui, subject, self.goal_of(subject)) {
+                        (self.send)(Request::SetGoal(goal));
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(egui::Label::new(subject).truncate());
+                    });
+                });
+            });
+        }
+    }
+}
+
+impl eframe::App for Window {
+    fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        self.ui(ctx);
+    }
+}
+
+// --- Peças visuais ---
+
+fn card<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
+    Frame::new()
+        .fill(pal().card)
+        .corner_radius(RADIUS)
+        .inner_margin(Margin::same(14))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            content(ui)
+        })
+        .inner
+}
+
+/// Horas e período da meta de uma matéria. Devolve a meta se ela mudou.
+fn goal_editor(ui: &mut Ui, subject: &str, current: Option<&GoalProgress>) -> Option<Goal> {
+    let mut goal = current.map_or(
+        Goal {
+            materia: subject.into(),
+            horas: 0,
+            por_semana: true,
+        },
+        |g| g.goal.clone(),
+    );
+    let mut changed = false;
+    if goal.horas > 0 {
+        let period = if goal.por_semana {
+            t!("semana", "week")
+        } else {
+            "total"
+        };
+        let button = Button::new(RichText::new(period).size(13.0))
+            .corner_radius(BUTTON_RADIUS)
+            .min_size(vec2(76.0, 30.0));
+        let response = hand(ui.add(button)).on_hover_text(t!(
+            "Trocar entre por semana e no total",
+            "Switch between weekly and total"
+        ));
+        if response.clicked() {
+            goal.por_semana = !goal.por_semana;
+            changed = true;
+        }
+    }
+    // Enquanto arrasta, o valor fica guardado aqui; só o final é enviado.
+    let id = ui.id().with(("meta", subject));
+    let mut hours = ui.data(|d| d.get_temp(id)).unwrap_or(goal.horas);
+    let drag = DragValue::new(&mut hours)
+        .range(0..=MAX_GOAL_HOURS)
+        .speed(0.1)
+        .update_while_editing(false)
+        .custom_formatter(|n, _| match n as u32 {
+            0 => t!("definir", "set").into(),
+            n => format!("{n} h"),
+        })
+        .custom_parser(|text| text.trim().trim_end_matches('h').trim().parse().ok());
+    let response = ui.add_sized([72.0, 30.0], drag);
+    if response.dragged() {
+        ui.data_mut(|d| d.insert_temp(id, hours));
+    } else {
+        ui.data_mut(|d| d.remove_temp::<u32>(id));
+        changed |= hours != goal.horas;
+        goal.horas = hours;
+    }
+    changed.then_some(goal)
+}
+
+fn goals_card(ui: &mut Ui, goals: &[GoalProgress]) {
+    heading(ui, t!("Horas por matéria", "Hours per subject"));
+    let mut goals: Vec<_> = goals.iter().collect();
+    goals.sort_by_key(|g| std::cmp::Reverse(g.missing()));
+    for g in goals {
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(RichText::new(capitalize(&g.missing_text())).strong());
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.add(egui::Label::new(&g.goal.materia).truncate());
+                });
+            });
+        });
+        let done = g.studied_seconds as f32 / g.target() as f32;
+        meter(ui, done.min(1.0), pal().mark);
+        let detail = tf!(
+            "{} de {}h {}",
+            "{} of {}h {}",
+            format_duration(g.studied_seconds),
+            g.goal.horas,
+            g.period()
+        );
+        ui.label(RichText::new(detail).size(13.0).color(pal().muted));
+    }
+}
+
+fn weekday() -> usize {
+    Local::now().weekday().num_days_from_monday() as usize
+}
+
+fn capitalize(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or(String::new(), |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
+fn streak_card(ui: &mut Ui, streak: &Streak, mood: Mood) {
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(vec2(88.0, 96.0), Sense::hover());
+        paint_mascot(ui.painter(), rect, mood);
+        ui.add_space(6.0);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.add_space(10.0);
+            let title = if streak.days == 1 {
+                t!("dia de ofensiva", "day streak")
+            } else {
+                t!("dias de ofensiva", "days streak")
+            };
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(streak.days.to_string()).font(bold(36.0)));
+                ui.label(RichText::new(title).font(bold(16.0)));
+            });
+            let message = match mood {
+                Mood::Sleeping => t!(
+                    "Me acorde com um foco hoje!",
+                    "Wake me up with a focus today!"
+                ),
+                Mood::Extinguished => t!(
+                    "Apaguei... Um foco hoje me acende de novo!",
+                    "I went out... One focus today lights me up again!"
+                ),
+                Mood::Frozen => t!(
+                    "Um bloqueio salvou ontem. Estude para me descongelar!",
+                    "A freeze saved yesterday. Study to thaw me!"
+                ),
+                Mood::Waiting => t!(
+                    "Estude hoje para manter a ofensiva.",
+                    "Study today to keep your streak."
+                ),
+                Mood::Worried => t!(
+                    "O dia está acabando! Não me deixe apagar.",
+                    "The day is almost over! Don't let me go out."
+                ),
+                Mood::Focused => t!(
+                    "Foco total. Estamos queimando!",
+                    "Full focus. We're on fire!"
+                ),
+                Mood::Happy => t!(
+                    "Ofensiva garantida hoje. Até amanhã!",
+                    "Streak safe for today. See you tomorrow!"
+                ),
+                Mood::Cool => t!("Mandou muito bem hoje!", "You did great today!"),
+            };
+            ui.add(egui::Label::new(RichText::new(message).size(14.0).color(pal().muted)).wrap());
+        });
+    });
+    ui.add_space(6.0);
+    streak_week(ui, streak);
+    ui.add_space(6.0);
+
+    let (previous, next) = streak.milestones();
+    let missing = next - streak.days;
+    ui.horizontal(|ui| {
+        ui.label(tf!(
+            "Próxima marca: {next} dias",
+            "Next milestone: {next} days"
+        ));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let text = match missing {
+                1 => t!("falta 1", "1 to go").into(),
+                n => tf!("faltam {n}", "{n} to go"),
+            };
+            ui.label(RichText::new(text).color(pal().muted));
+        });
+    });
+    let done = (streak.days - previous) as f32 / (next - previous) as f32;
+    meter(ui, done, pal().phases[0]);
+    ui.add_space(4.0);
+
+    let hint = tf!(
+        "Um bloqueio salva a ofensiva em um dia sem estudo. Você ganha um a cada {FREEZE_EVERY} dias e guarda até {MAX_FREEZES}.",
+        "A freeze saves your streak on a day without study. You earn one every {FREEZE_EVERY} days and can keep up to {MAX_FREEZES}."
+    );
+    ui.horizontal(|ui| {
+        for i in 0..MAX_FREEZES {
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+            let color = if i < streak.freezes {
+                pal().phases[2]
+            } else {
+                pal().hover
+            };
+            paint_snowflake(ui.painter(), rect.center(), 8.0, color);
+        }
+        ui.label(match streak.freezes {
+            0 => t!("Nenhum bloqueio de ofensiva", "No streak freezes").into(),
+            n => count(
+                n.into(),
+                t!("bloqueio de ofensiva", "streak freeze"),
+                t!("bloqueios de ofensiva", "streak freezes"),
+            ),
+        });
+    })
+    .response
+    .on_hover_text(hint);
+}
+
+/// Segunda a domingo da semana atual, um círculo por dia.
+fn streak_week(ui: &mut Ui, streak: &Streak) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 54.0), Sense::hover());
+    let slot = rect.width() / 7.0;
+    let p = pal();
+    for (i, (name, status)) in (0..7).map(weekday_name).zip(streak.week).enumerate() {
+        let column = Rect::from_min_size(
+            rect.min + vec2(i as f32 * slot, 0.0),
+            vec2(slot, rect.height()),
+        );
+        let center = pos2(column.center().x, rect.bottom() - 16.0);
+        let painter = ui.painter();
+        let is_today = streak
+            .week
+            .get(i + 1)
+            .is_none_or(|s| *s == DayStatus::Future)
+            && status != DayStatus::Future;
+        painter.text(
+            column.center_top(),
+            Align2::CENTER_TOP,
+            name,
+            FontId::proportional(13.0),
+            if is_today { p.text } else { p.muted },
+        );
+        let description = match status {
+            DayStatus::Done => {
+                painter.circle_filled(center, 14.0, p.phases[0]);
+                let tick = [(-5.5, 0.5), (-1.5, 4.5), (6.0, -4.0)];
+                let points = tick.map(|(x, y)| center + vec2(x, y)).to_vec();
+                painter.line(points, Stroke::new(3.0_f32, p.bg));
+                t!("estudou", "studied")
+            }
+            DayStatus::Frozen => {
+                painter.circle_filled(center, 14.0, p.phases[2]);
+                paint_snowflake(painter, center, 8.0, p.bg);
+                t!("salvo por um bloqueio", "saved by a freeze")
+            }
+            DayStatus::Pending => {
+                painter.circle_stroke(center, 13.0, Stroke::new(2.0_f32, p.phases[0]));
+                t!("ainda sem estudo hoje", "no study yet today")
+            }
+            DayStatus::Missed | DayStatus::Future => {
+                painter.circle_filled(center, 14.0, p.raised);
+                if status == DayStatus::Missed {
+                    t!("sem estudo", "no study")
+                } else {
+                    t!("ainda não chegou", "still to come")
+                }
+            }
+        };
+        ui.interact(column, ui.id().with(("ofensiva", i)), Sense::hover())
+            .on_hover_text(format!("{name}: {description}"));
+    }
+}
+
+/// Chama acesa, azul se congelada, ou cinza enquanto falta estudar hoje.
+fn small_flame(painter: &Painter, rect: Rect, streak: &Streak) {
+    let p = pal();
+    if streak.frozen {
+        paint_flame(painter, rect, ICE[1], ICE[0]);
+    } else if streak.done_today {
+        let core = Color32::from_rgb(255, 222, 110);
+        paint_flame(painter, rect, p.phases[0], core);
+    } else {
+        paint_flame(painter, rect, p.bg.lerp_to_gamma(p.muted, 0.5), p.hover);
+    }
+}
+
+/// Devolve se o usuário pediu para abrir o registro de erros.
+fn about(ui: &mut Ui) -> bool {
+    heading(ui, t!("Sobre", "About"));
+    ui.label(format!("{APP_NAME} {VERSION}"));
+    ui.label(RichText::new(tf!("Criado por {AUTHOR}", "Created by {AUTHOR}")).color(pal().muted));
+    ui.add_space(4.0);
+    let button =
+        Button::new(t!("Abrir registro de erros", "Open error log")).corner_radius(BUTTON_RADIUS);
+    hand(ui.add(button))
+        .on_hover_text(t!(
+            "O que o app anotou quando algo deu errado",
+            "What the app wrote down when something went wrong"
+        ))
+        .clicked()
+}
+
+fn heading(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text).font(bold(16.0)));
+}
+
+fn hand(response: Response) -> Response {
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// Linha com um interruptor à direita. Devolve se ele mudou.
+fn switch(ui: &mut Ui, on: &mut bool, label: &str) -> bool {
+    let size = vec2(ui.available_width(), 26.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let response = hand(response);
+    if response.clicked() {
+        *on = !*on;
+    }
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, *on, label));
+    let painter = ui.painter();
+    painter.text(
+        rect.left_center(),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(15.0),
+        pal().text,
+    );
+    let track = Rect::from_min_size(rect.right_top() + vec2(-40.0, 2.0), vec2(38.0, 22.0));
+    let position = ui.ctx().animate_bool_responsive(response.id, *on);
+    painter.rect_filled(
+        track,
+        11.0,
+        pal().hover.lerp_to_gamma(pal().accent, position),
+    );
+    if response.has_focus() {
+        let ring = Stroke::new(2.0_f32, pal().mark);
+        painter.rect_stroke(track, 11.0, ring, egui::StrokeKind::Outside);
+    }
+    let x = egui::lerp(track.left() + 11.0..=track.right() - 11.0, position);
+    painter.circle_filled(pos2(x, track.center().y), 9.0, Color32::WHITE);
+    response.clicked()
+}
+
+/// Barra de progresso com trilho.
+fn meter(ui: &mut Ui, fraction: f32, color: Color32) {
+    let rect = bar_rect(ui);
+    ui.painter().rect_filled(rect, 3.0, pal().well);
+    fill_bar(ui, rect, fraction, color);
+}
+
+fn bar(ui: &mut Ui, fraction: f32) {
+    let rect = bar_rect(ui);
+    fill_bar(ui, rect, fraction, pal().mark);
+}
+
+fn bar_rect(ui: &mut Ui) -> Rect {
+    ui.allocate_exact_size(vec2(ui.available_width(), 6.0), Sense::hover())
+        .0
+}
+
+fn fill_bar(ui: &Ui, mut rect: Rect, fraction: f32, color: Color32) {
+    if fraction > 0.0 {
+        rect.set_width((rect.width() * fraction).max(6.0));
+        ui.painter().rect_filled(rect, 3.0, color);
+    }
+}
+
+fn stepper(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut u32,
+    step: u32,
+    range: std::ops::RangeInclusive<u32>,
+    suffix: &str,
+) {
+    ui.horizontal(|ui| {
+        ui.label(label);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let button = |ui: &mut Ui, sign: &str| {
+                let b = Button::new(sign)
+                    .corner_radius(BUTTON_RADIUS)
+                    .min_size(vec2(30.0, 30.0));
+                let b = hand(ui.add(b));
+                b.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::WidgetType::Button,
+                        true,
+                        format!("{label} {sign}"),
+                    )
+                });
+                b.clicked()
+            };
+            if button(ui, "+") {
+                *value = value.saturating_add(step).min(*range.end());
+            }
+            let drag = DragValue::new(value).range(range.clone()).suffix(suffix);
+            ui.add_sized([84.0, 30.0], drag);
+            if button(ui, "−") {
+                *value = value.saturating_sub(step).max(*range.start());
+            }
+        });
+    });
+}
+
+/// Arco que começa no topo e esvazia em sentido horário, com pontas redondas.
+fn paint_arc(painter: &Painter, center: Pos2, radius: f32, fraction: f32, stroke: Stroke) {
+    if fraction <= 0.0 {
+        return;
+    }
+    let top = -std::f32::consts::FRAC_PI_2;
+    let turn = std::f32::consts::TAU;
+    let start = top + turn * (1.0 - fraction.min(1.0));
+    let steps = (180.0 * fraction).ceil().max(2.0) as usize;
+    let points: Vec<Pos2> = (0..=steps)
+        .map(|i| {
+            let angle = start + turn * fraction * i as f32 / steps as f32;
+            center + radius * Vec2::angled(angle)
+        })
+        .collect();
+    for end in [points[0], points[steps]] {
+        painter.circle_filled(end, stroke.width / 2.0, stroke.color);
+    }
+    painter.line(points, stroke);
+}
+
+/// Arredonda para cima, igual à bandeja: o último segundo aparece como 00:01.
+fn clock(left: Duration) -> String {
+    let seconds = left.as_millis().div_ceil(1000);
+    format!("{:02}:{:02}", seconds / 60, seconds % 60)
+}
+
+fn pomodoros(n: usize) -> String {
+    count(n as u64, "pomodoro", "pomodoros")
+}
+
+// --- Estilo ---
+
+const BOLD: &str = "bold";
+static HAS_BOLD: OnceLock<bool> = OnceLock::new();
+
+/// Negrito do sistema ou, sem ele, a fonte normal.
+fn bold(size: f32) -> FontId {
+    if *HAS_BOLD.get().unwrap_or(&false) {
+        FontId::new(size, FontFamily::Name(BOLD.into()))
+    } else {
+        FontId::proportional(size)
+    }
+}
+
+/// Lê a fonte padrão do sistema com o fontconfig.
+fn system_font(pattern: &str) -> Option<FontData> {
+    let out = Command::new("fc-match")
+        .args(["-f", "%{index}\n%{file}", pattern])
+        .output()
+        .ok()?;
+    let text = String::from_utf8(out.stdout).ok()?;
+    let (index, file) = text.split_once('\n')?;
+    let is_font = [".ttf", ".otf", ".ttc"].iter().any(|e| file.ends_with(e));
+    let mut data = FontData::from_owned(std::fs::read(file).ok().filter(|_| is_font)?);
+    // Os bits altos indicam instâncias de fontes variáveis.
+    data.index = index.parse::<u32>().ok()? & 0xffff;
+    Some(data)
+}
+
+fn apply_style(ctx: &Context, theme: &Theme) {
+    PALETTE.set(Palette::new(theme));
+    // No fontconfig, "-" e ":" separam campos e precisam de escape.
+    let family = theme.font.as_deref().unwrap_or("sans-serif");
+    let family = family.replace('-', "\\-").replace(':', "\\:");
+    let mut fonts = FontDefinitions::default();
+    let fallback = fonts.families[&FontFamily::Proportional].clone();
+    if let (Some(regular), Some(heavy)) =
+        (system_font(&family), system_font(&format!("{family}:bold")))
+    {
+        for (name, data, family) in [
+            ("regular", regular, FontFamily::Proportional),
+            (BOLD, heavy, FontFamily::Name(BOLD.into())),
+        ] {
+            fonts.font_data.insert(name.into(), Arc::new(data));
+            let mut list = vec![name.to_owned()];
+            list.extend(fallback.clone());
+            fonts.families.insert(family, list);
+        }
+        let _ = HAS_BOLD.set(true);
+        ctx.set_fonts(fonts);
+    }
+
+    let (base, visuals) = if theme.is_dark() {
+        (egui::Theme::Dark, egui::Visuals::dark())
+    } else {
+        (egui::Theme::Light, egui::Visuals::light())
+    };
+    ctx.set_theme(base);
+    ctx.all_styles_mut(|style| {
+        for (kind, size) in [
+            (egui::TextStyle::Body, 15.0),
+            (egui::TextStyle::Button, 15.0),
+        ] {
+            style.text_styles.insert(kind, FontId::proportional(size));
+        }
+        style.interaction.selectable_labels = false;
+        style.spacing.item_spacing = vec2(8.0, 8.0);
+        style.spacing.button_padding = vec2(12.0, 6.0);
+        style.spacing.interact_size.y = 30.0;
+        style.spacing.icon_width = 20.0;
+        style.spacing.icon_width_inner = 12.0;
+        style.visuals = visuals.clone();
+        let v = &mut style.visuals;
+        v.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, pal().text);
+        v.panel_fill = pal().bg;
+        v.window_fill = pal().card;
+        v.window_stroke = Stroke::new(1.0_f32, pal().hover);
+        v.extreme_bg_color = pal().well;
+        v.text_edit_bg_color = Some(pal().well);
+        v.selection.bg_fill = pal().accent;
+        v.selection.stroke = Stroke::new(1.5_f32, pal().on_accent);
+        for (widget, fill) in [
+            (&mut v.widgets.inactive, pal().raised),
+            (&mut v.widgets.hovered, pal().hover),
+            (&mut v.widgets.active, pal().hover),
+            (&mut v.widgets.open, pal().raised),
+        ] {
+            widget.weak_bg_fill = fill;
+            widget.bg_fill = fill;
+            widget.bg_stroke = Stroke::NONE;
+            widget.corner_radius = BUTTON_RADIUS;
+            widget.fg_stroke = Stroke::new(2.0_f32, pal().text);
+            widget.expansion = 0.0;
+        }
+        v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, pal().muted);
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::sync::mpsc::Sender;
+
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    use super::*;
+    use crate::agenda::Slot;
+    use crate::ipc::Day;
+
+    fn snapshot() -> Snapshot {
+        let config = Config::default();
+        Snapshot {
+            phase: Phase::Focus,
+            running: false,
+            fresh: true,
+            remaining_ms: 25 * 60_000,
+            total_ms: 25 * 60_000,
+            cycle_position: 1,
+            week_subjects: vec![("Leitura".into(), 3000)],
+            config,
+            config_valid: true,
+            autostart: false,
+            today_seconds: 1500,
+            today_pomodoros: 1,
+            today_subjects: vec![("Leitura".into(), 1500)],
+            week_seconds: 3000,
+            week_pomodoros: 2,
+            days: (1..=7)
+                .map(|n| Day {
+                    weekday: "seg".into(),
+                    date: format!("0{n}/01"),
+                    seconds: n * 200,
+                })
+                .collect(),
+            streak: Streak {
+                days: 2,
+                best: 9,
+                freezes: 1,
+                done_today: true,
+                frozen: false,
+                week: [DayStatus::Done; 7],
+            },
+            mastery: vec![("Estudo".into(), 24_000), ("Antiga".into(), 3_600)],
+            goals: vec![GoalProgress {
+                goal: Goal {
+                    materia: "Estudo".into(),
+                    horas: 10,
+                    por_semana: true,
+                },
+                studied_seconds: 24_000,
+            }],
+        }
+    }
+
+    type Sent = Rc<RefCell<Vec<Request>>>;
+
+    fn window(tab: Tab) -> (Harness<'static, Window>, Sent, Sender<Snapshot>) {
+        let sent = Sent::default();
+        let log = sent.clone();
+        let (tx, rx) = channel();
+        let send = Box::new(move |r| log.borrow_mut().push(r));
+        let state = Window::new(snapshot(), rx, tab, send);
+        let harness = Harness::builder()
+            .with_size([420.0, 900.0])
+            .build_state(|ctx, w: &mut Window| w.ui(ctx), state);
+        (harness, sent, tx)
+    }
+
+    #[test]
+    fn botoes_do_timer_enviam_pedidos() {
+        let (mut h, sent, _tx) = window(Tab::Timer);
+        for label in ["Iniciar", "Pular", "Reiniciar", "+5 min"] {
+            h.get_by_label(label).click();
+            h.run();
+        }
+        h.key_press(Key::Space);
+        h.run();
+        use Request::*;
+        assert_eq!(*sent.borrow(), [Toggle, Skip, Restart, Extend, Toggle]);
+    }
+
+    #[test]
+    fn ajustes_enviam_uma_vez_e_so_quando_mudam() {
+        let (mut h, sent, _tx) = window(Tab::Settings);
+        h.run();
+        assert!(sent.borrow().is_empty());
+        h.get_by_label("Foco +").click();
+        h.run();
+        h.run();
+        let expected = Config {
+            foco_min: 30,
+            ..Config::default()
+        };
+        assert_eq!(*sent.borrow(), [Request::SetConfig(Box::new(expected))]);
+    }
+
+    #[test]
+    fn ajuste_feito_fora_atualiza_a_janela_sem_ser_desfeito() {
+        let (mut h, sent, tx) = window(Tab::Settings);
+        let mut changed = snapshot();
+        changed.config.foco_min = 40;
+        tx.send(changed).unwrap();
+        h.run();
+        assert_eq!(h.state().draft.foco_min, 40);
+        assert!(sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn adiciona_e_remove_materias() {
+        let (mut h, sent, _tx) = window(Tab::Settings);
+        h.state_mut().new_subject = "Química".into();
+        h.run();
+        h.get_by_label("Adicionar").click();
+        h.run();
+        h.get_all_by_label("Remover").next().unwrap().click();
+        h.run();
+        assert_eq!(
+            *sent.borrow(),
+            [
+                Request::AddSubject("Química".into()),
+                Request::RemoveSubject("Estudo".into())
+            ]
+        );
+    }
+
+    #[test]
+    fn botoes_de_backup_enviam_pedidos() {
+        let (mut h, sent, _tx) = window(Tab::Settings);
+        for label in ["Exportar…", "Importar…"] {
+            h.get_by_label(label).scroll_to_me();
+            h.run();
+            h.get_by_label(label).click();
+            h.run();
+        }
+        assert_eq!(*sent.borrow(), [Request::Export, Request::Import]);
+    }
+
+    #[test]
+    fn interruptores_enviam_a_mudanca() {
+        let (mut h, sent, _tx) = window(Tab::Settings);
+        h.get_by_label("Som ao terminar").click();
+        h.run();
+        h.get_by_label("Abrir ao ligar o PC").click();
+        h.run();
+        let quiet = Config {
+            som: false,
+            ..Config::default()
+        };
+        let expected = [
+            Request::SetConfig(Box::new(quiet)),
+            Request::SetAutostart(true),
+        ];
+        assert_eq!(*sent.borrow(), expected);
+    }
+
+    #[test]
+    fn cores_ficam_legiveis_em_temas_claros_e_escuros() {
+        let light = Theme {
+            window: [245; 3],
+            view: [255; 3],
+            text: [36; 3],
+            muted: [120; 3],
+            ..Theme::default()
+        };
+        for theme in [Theme::default(), light] {
+            let p = Palette::new(&theme);
+            for (name, color, back, min) in [
+                ("texto", p.text, p.card, 7.0),
+                ("texto secundário", p.muted, p.card, 4.5),
+                ("botão principal", p.on_accent, p.accent, 4.5),
+                ("barras", p.mark, p.card, 3.0),
+                ("foco", p.phases[0], p.bg, 3.0),
+                ("pausa curta", p.phases[1], p.bg, 3.0),
+                ("pausa longa", p.phases[2], p.bg, 3.0),
+            ] {
+                let value = contrast(color, back);
+                assert!(value >= min, "{name}: {value:.1}");
+            }
+        }
+    }
+
+    #[test]
+    fn mostra_e_altera_a_meta_da_materia() {
+        let (mut h, sent, _tx) = window(Tab::Timer);
+        h.get_by_label("Faltam 3h20 de 10h nesta semana").click();
+        h.run();
+        h.get_by_label("semana").click();
+        h.run();
+        let total = Goal {
+            materia: "Estudo".into(),
+            horas: 10,
+            por_semana: false,
+        };
+        assert_eq!(*sent.borrow(), [Request::SetGoal(total)]);
+    }
+
+    #[test]
+    fn digitar_horas_define_a_meta() {
+        let (mut h, sent, _tx) = window(Tab::Settings);
+        h.get_all_by_value("definir").next().unwrap().click();
+        h.run();
+        h.event(egui::Event::Text("8".into()));
+        h.run();
+        h.key_press(Key::Enter);
+        h.run();
+        let goal = Goal {
+            materia: "Leitura".into(),
+            horas: 8,
+            por_semana: true,
+        };
+        assert_eq!(sent.borrow().first(), Some(&Request::SetGoal(goal)));
+    }
+
+    #[test]
+    fn agenda_adiciona_e_impede_conflito() {
+        let (mut h, sent, tx) = window(Tab::Agenda);
+        h.state_mut().slot.day = 2;
+        h.run();
+        h.get_by_label("Adicionar").click();
+        h.run();
+        let slot = Slot::new(2, 19 * 60, 60, "Estudo");
+        assert_eq!(*sent.borrow(), [Request::AddSlot(slot.clone())]);
+
+        let mut state = snapshot();
+        state.config.cronograma = vec![slot.clone()];
+        tx.send(state).unwrap();
+        h.state_mut().slot.start = 19 * 60 + 30;
+        h.run();
+        h.get_by_label("Conflita com Estudo, 19:00 às 20:00.");
+        h.get_by_label("Adicionar").click();
+        h.run();
+        h.get_by_label("Remover").click();
+        h.run();
+        assert_eq!(sent.borrow()[1..], [Request::RemoveSlot(slot)]);
+    }
+
+    #[test]
+    fn agenda_de_hoje_leva_ao_timer() {
+        let (mut h, sent, tx) = window(Tab::Agenda);
+        let today = h.state().today;
+        let mut state = snapshot();
+        state.config.cronograma = vec![
+            Slot::new(today, 8 * 60, 25, "Leitura"),
+            Slot::new(today, 9 * 60, 60, "Projeto"),
+        ];
+        tx.send(state).unwrap();
+        h.run();
+        h.get_by_label("Feito"); // 25 min de Leitura já estudados
+        h.get_by_label("Estudar").click();
+        h.run();
+        assert_eq!(*sent.borrow(), [Request::SelectSubject("Projeto".into())]);
+        assert_eq!(h.state().tab, Tab::Timer);
+    }
+
+    #[test]
+    fn timer_segue_a_agenda() {
+        let (mut h, sent, tx) = window(Tab::Timer);
+        h.get_by_label("Matéria livre").click();
+        h.run();
+        assert!(sent.borrow().is_empty(), "já estava escolhida");
+        h.get_by_label("Seguir agenda").click();
+        h.run();
+        assert_eq!(*sent.borrow(), [Request::FollowAgenda(true)]);
+
+        let mut state = snapshot();
+        state.config.seguir_agenda = true;
+        tx.send(state.clone()).unwrap();
+        h.run();
+        h.get_by_label("Nada na agenda de hoje");
+
+        let today = h.state().today;
+        state.config.cronograma = vec![Slot::new(today, 0, 24 * 60, "Estudo")];
+        tx.send(state.clone()).unwrap();
+        h.run();
+        h.get_by_label("Agora: 00:00 às 24:00, faltam 24h");
+
+        state.config.materia_atual = "Projeto".into();
+        tx.send(state.clone()).unwrap();
+        h.run();
+        h.get_by_label("Depois deste foco: Estudo");
+
+        state.today_subjects = vec![("Estudo".into(), 24 * 3600)];
+        tx.send(state).unwrap();
+        h.run();
+        h.get_by_label("Agenda de hoje concluída!");
+        h.get_by_label("O foco conta para Projeto");
+    }
+
+    #[test]
+    fn conquistas_mostram_maestria_e_medalhas() {
+        let (mut h, _sent, _tx) = window(Tab::Achievements);
+        h.run();
+        h.get_by_label("7h40 no total");
+        h.get_by_label("Aprendiz");
+        h.get_by_label("6h40 de estudo, faltam 13h20 para Praticante");
+        h.get_by_label("Antiga"); // fora da lista, mas estudada
+        h.get_by_label("2 de 9"); // recorde de 9 dias: medalhas de 3 e 7
+        h.get_by_label("Faltam 5 dias para a próxima.");
+        h.get_by_label("1 de 9");
+        h.get_by_label("Faltam 3 horas para a próxima.");
+    }
+
+    #[test]
+    fn remove_e_traz_de_volta_conquista_de_materia_antiga() {
+        let (mut h, sent, tx) = window(Tab::Achievements);
+        h.run();
+        // Só "Antiga" saiu da lista, então há um único botão.
+        h.get_by_label("Remover conquista").click();
+        h.run();
+        assert_eq!(*sent.borrow(), [Request::RemoveMastery("Antiga".into())]);
+
+        let mut state = snapshot();
+        state.config.conquistas_removidas = vec!["Antiga".into()];
+        tx.send(state).unwrap();
+        h.run();
+        assert!(h.query_by_label("Antiga").is_none());
+        h.get_by_label("7h40 no total"); // o tempo não se perde
+        h.get_by_label("Trazer de volta 1 conquista removida")
+            .click();
+        h.run();
+        assert_eq!(sent.borrow().last(), Some(&Request::RestoreMasteries));
+    }
+
+    #[test]
+    fn escolher_o_idioma_muda_a_janela() {
+        let (mut h, sent, tx) = window(Tab::Settings);
+        h.get_by_label("English").click();
+        h.run();
+        let english = Config {
+            idioma: Language::En,
+            ..Config::default()
+        };
+        assert_eq!(
+            *sent.borrow(),
+            [Request::SetConfig(Box::new(english.clone()))]
+        );
+        let mut changed = snapshot();
+        changed.config = english;
+        tx.send(changed).unwrap();
+        h.run();
+        h.get_by_label("Sound when finished");
+        assert!(h.query_by_label("Som ao terminar").is_none());
+    }
+
+    #[test]
+    fn abas_em_ingles_nao_misturam_idiomas() {
+        // Palavras frequentes que só existem nos textos em português.
+        const WORDS: [&str; 14] = [
+            "de", "da", "do", "para", "em", "uma", "hoje", "dia", "dias", "foco", "agenda",
+            "faltam", "estudo", "horas",
+        ];
+        for tab in Tab::ALL {
+            let (mut h, _sent, tx) = window(tab);
+            let mut english = snapshot();
+            english.config.idioma = Language::En;
+            // Nomes das matérias são do usuário e não são traduzidos.
+            english.config.materia_atual = "Math".into();
+            english.config.materias = vec!["Math".into()];
+            english.mastery = vec![("Math".into(), 24_000), ("Old".into(), 3_600)];
+            english.goals[0].goal.materia = "Math".into();
+            tx.send(english).unwrap();
+            h.run();
+            let mut seen = 0;
+            for node in h.root().children_recursive() {
+                let node = node.accesskit_node();
+                let texts = [node.label(), node.value()];
+                for text in texts.into_iter().flatten() {
+                    seen += 1;
+                    let mixed = text
+                        .to_lowercase()
+                        .split(|c: char| !c.is_alphabetic())
+                        .any(|w| WORDS.contains(&w));
+                    assert!(!mixed, "{tab:?}: {text}");
+                }
+            }
+            assert!(seen > 5, "{tab:?} sem textos");
+        }
+    }
+
+    #[test]
+    fn sobre_abre_o_registro_de_erros() {
+        let (mut h, sent, _tx) = window(Tab::Settings);
+        h.run();
+        h.get_by_label("Abrir registro de erros").scroll_to_me();
+        h.run();
+        h.get_by_label("Abrir registro de erros").click();
+        h.run();
+        assert_eq!(*sent.borrow(), [Request::OpenLog]);
+    }
+
+    #[test]
+    fn dicas_usam_os_dados_do_usuario() {
+        let (mut h, _sent, _tx) = window(Tab::Tips);
+        h.run();
+        h.get_by_label("Estudo é a meta mais distante: faltam 3h20 nesta semana.");
+        h.get_by_label("Sem estudo nos últimos 7 dias: Estudo.");
+        h.get_by_label("Outra dica").click();
+        h.run();
+        assert_eq!(h.state().tip_offset, 1);
+    }
+
+    #[test]
+    fn abas_trocam_o_conteudo() {
+        let (mut h, _sent, _tx) = window(Tab::Timer);
+        h.get_by_label("Progresso").click();
+        h.run();
+        h.get_by_label("Foco por dia");
+        h.get_by_label("Próxima marca: 3 dias");
+        h.get_by_label("Ajustes").click();
+        h.run();
+        h.get_by_label("Meta diária (0 desativa)");
+        h.get_by_label("Criado por Lucas Renan Cardoso Vidal");
+    }
+
+    #[test]
+    fn relogio_arredonda_para_cima() {
+        assert_eq!(clock(Duration::from_millis(1)), "00:01");
+        assert_eq!(clock(Duration::from_secs(5400)), "90:00");
+    }
+}
