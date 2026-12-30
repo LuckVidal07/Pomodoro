@@ -642,6 +642,98 @@ impl Window {
     }
 }
 
+impl Window {
+    /// Limpar cada agenda, com as cópias que dá para restaurar logo abaixo.
+    pub fn agenda_settings(&mut self, ui: &mut Ui) {
+        heading(ui, t!("Limpar agenda", "Clear schedule"));
+        let note = t!(
+            "Tira todas as sessões de uma vez. Uma cópia fica guardada aqui, caso queira voltar atrás.",
+            "Removes every session at once. A copy is kept here in case you change your mind."
+        );
+        ui.label(RichText::new(note).size(13.0).color(pal().muted));
+        for monthly in [false, true] {
+            let (name, clear) = if monthly {
+                (
+                    t!("Mensal", "Monthly"),
+                    t!("Limpar mensal", "Clear monthly"),
+                )
+            } else {
+                (
+                    t!("Semanal", "Weekly"),
+                    t!("Limpar semanal", "Clear weekly"),
+                )
+            };
+            let count = self.state.config.agenda_of(monthly).len();
+            let sure = self.clearing_agenda == Some(monthly) && count > 0;
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    // Pede um segundo clique, no mesmo lugar.
+                    let text = if sure {
+                        RichText::new(t!("Limpar mesmo?", "Really clear?")).color(pal().phases[0])
+                    } else {
+                        RichText::new(clear)
+                    };
+                    let button = settings_button(text);
+                    let button = hand(ui.add_enabled(count > 0, button));
+                    if button.clicked() && sure {
+                        (self.send)(Request::ClearAgenda(monthly));
+                        self.clearing_agenda = None;
+                    } else if button.clicked() {
+                        self.clearing_agenda = Some(monthly);
+                    } else if sure && button.clicked_elsewhere() {
+                        self.clearing_agenda = None;
+                    }
+                    ui.label(RichText::new(sessions(count)).color(pal().muted));
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.label(name);
+                    });
+                });
+            });
+            for copy in self.state.cleared.iter().filter(|c| c.mensal == monthly) {
+                let when = copy.quando.format(t!("%d/%m às %H:%M", "%b %-d at %H:%M"));
+                let count = sessions(copy.sessoes.len());
+                let text = if copy.sobras {
+                    tf!("Não couberam: {count}", "Did not fit: {count}")
+                } else {
+                    tf!("Limpa em {when}: {count}", "Cleared {when}: {count}")
+                };
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let button = settings_button(RichText::new(t!("Restaurar", "Restore")));
+                        if hand(ui.add(button)).clicked() {
+                            (self.send)(Request::RestoreAgenda(copy.quando));
+                        }
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            let text = RichText::new(text).size(13.0).color(pal().muted);
+                            let label = ui.add(Label::new(text).truncate());
+                            if copy.sobras {
+                                label.on_hover_text(t!(
+                                    "O horário está ocupado ou a matéria saiu da lista. Resolva e restaure de novo.",
+                                    "The time is taken or the subject is no longer listed. Fix it and restore again."
+                                ));
+                            }
+                        });
+                    });
+                });
+            }
+        }
+    }
+}
+
+fn settings_button(text: RichText) -> Button<'static> {
+    Button::new(text)
+        .corner_radius(super::BUTTON_RADIUS)
+        .min_size(vec2(126.0, 30.0))
+}
+
+fn sessions(count: usize) -> String {
+    match count {
+        0 => t!("vazia", "empty").into(),
+        1 => t!("1 sessão", "1 session").into(),
+        n => tf!("{n} sessões", "{n} sessions"),
+    }
+}
+
 /// O primeiro início livre a partir de `start`. Se não couber mais nada no dia,
 /// devolve o próprio `start`. Os horários vêm em ordem.
 fn next_free<'a>(day: impl Iterator<Item = &'a Slot>, start: u32, minutes: u32) -> u32 {

@@ -68,6 +68,7 @@ Colors follow the KDE or Windows color scheme, light or dark.
 - **Schedule**: plan your week, or a whole month with dated sessions and their
   content, and get a reminder at each time slot. In **Follow
   schedule** mode, the subject changes by itself.
+  **Settings > Clear schedule** empties it and keeps a copy you can restore.
 - **Streak**: each day with at least 1 minute of focus counts. Every 7 days in a
   row earn a freeze (up to 2), used automatically on a day without study.
 - **Achievements**: a mastery level for each subject, plus streak and time medals.

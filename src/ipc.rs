@@ -13,10 +13,12 @@ use std::{fs, thread};
 #[cfg(windows)]
 use uds_windows::{UnixListener, UnixStream};
 
+use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
 
 use crate::agenda::Slot;
 use crate::app::Cmd;
+use crate::cleared::Cleared;
 use crate::config::{Config, Goal};
 use crate::history::format_duration;
 use crate::streak::Streak;
@@ -106,6 +108,10 @@ pub enum Request {
     /// Entram as que cabem no cronograma delas, semanal ou mensal.
     AddSlots(Vec<Slot>),
     RemoveSlots(Vec<Slot>),
+    /// Esvazia o cronograma mensal ou, se falso, o semanal, e guarda uma cópia.
+    ClearAgenda(bool),
+    /// Devolve a cópia feita nesse instante.
+    RestoreAgenda(NaiveDateTime),
     /// Seguir o cronograma mensal ou, se falso, o semanal.
     UseMonthly(bool),
     SetConfig(Box<Config>),
@@ -190,6 +196,8 @@ pub struct Snapshot {
     pub mastery: Vec<(String, u64)>,
     /// Na ordem da lista de matérias.
     pub goals: Vec<GoalProgress>,
+    /// Agendas limpas que ainda dá para restaurar, da mais nova para a mais antiga.
+    pub cleared: Vec<Cleared>,
 }
 
 fn socket_path() -> PathBuf {

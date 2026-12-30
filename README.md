@@ -110,6 +110,9 @@ O Timer, os avisos e a bandeja seguem um deles: troque com **Usar esta**. No com
 cada horário, um aviso traz o botão "Começar", que já inicia o foco da matéria.
 Ele só chega com o app aberto e pode ser desligado nos Ajustes.
 
+Para recomeçar, **Ajustes > Limpar agenda** esvazia a semanal ou a mensal. Uma cópia fica
+guardada, e **Restaurar** devolve as sessões sem mexer nas que você marcou depois.
+
 No **Timer**, escolha entre **Matéria livre**, em que você decide o que estudar,
 e **Seguir agenda**, em que a matéria muda sozinha: vale o horário em curso ou,
 fora dele, o primeiro do dia ainda não cumprido. Um foco já começado nunca troca

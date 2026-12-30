@@ -1,5 +1,8 @@
 ## Novidades
 
+**1.4.0**: em Ajustes, **Limpar agenda** esvazia a semanal ou a mensal e guarda uma cópia
+para restaurar.
+
 **1.3.3**:
 
 - Cada item do checklist pode ter horas, se você quiser, e o total da matéria é a soma
@@ -49,6 +52,9 @@ O instalador do Windows não tem assinatura paga, então o SmartScreen pode avis
 que o app não é conhecido: **Mais informações > Executar assim mesmo**.
 
 ## What's new
+
+**1.4.0**: in Settings, **Clear schedule** empties the weekly or monthly schedule and
+keeps a copy you can restore.
 
 **1.3.3**:
 

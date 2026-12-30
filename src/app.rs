@@ -11,6 +11,7 @@ use chrono::{Datelike, Days, Local, NaiveDate, NaiveDateTime, Timelike};
 use crate::achievements;
 use crate::agenda::{self, Planned, Slot, weekday_name};
 use crate::backup::Backup;
+use crate::cleared::{self, Cleared};
 use crate::config::{Config, Item, PRESETS, clean_subject, shorten};
 use crate::history::{History, Record, format_duration};
 use crate::i18n::{self, Language, pick};
@@ -59,6 +60,7 @@ pub enum Cmd {
 pub struct App {
     config: Config,
     config_path: PathBuf,
+    cleared: Vec<Cleared>,
     config_modified: Option<SystemTime>,
     /// Falso se o arquivo tem erro. Nesse caso nunca o sobrescrevemos.
     config_valid: bool,
@@ -87,6 +89,7 @@ impl App {
             config: Config::default(),
             config_modified: None,
             config_valid: true,
+            cleared: cleared::load(&cleared::path(&config_path)),
             config_path,
             history,
             credited: Duration::ZERO,
@@ -304,6 +307,13 @@ impl App {
                 }
                 self.save_config();
             }
+            Request::ClearAgenda(monthly) => self.clear_agenda(monthly),
+            Request::RestoreAgenda(when) => {
+                if cleared::restore(&mut self.cleared, &mut self.config, when) {
+                    self.save_config();
+                    let _ = self.save_cleared(&self.cleared);
+                }
+            }
             Request::UseMonthly(monthly) => {
                 self.use_monthly(monthly);
             }
@@ -317,6 +327,33 @@ impl App {
             }
             Request::Import => system::choose_file(None, self.tx.clone()),
         }
+    }
+
+    /// Só limpa depois de a cópia estar gravada.
+    fn clear_agenda(&mut self, monthly: bool) {
+        let now = Local::now().naive_local();
+        let Some(list) = cleared::with_copy(&self.cleared, &self.config, monthly, now) else {
+            return;
+        };
+        if self.save_cleared(&list).is_ok() {
+            self.cleared = list;
+            self.config.agenda_mut(monthly).clear();
+            self.save_config();
+        }
+    }
+
+    fn save_cleared(&self, list: &[Cleared]) -> std::io::Result<()> {
+        let result = cleared::save(&cleared::path(&self.config_path), list);
+        if let Err(e) = &result {
+            system::notify_error(
+                t!(
+                    "Não consegui guardar a cópia da agenda",
+                    "Could not save the schedule copy"
+                ),
+                &e.to_string(),
+            );
+        }
+        result
     }
 
     /// Tudo que a janela precisa para se desenhar.
@@ -353,6 +390,7 @@ impl App {
             streak: self.history.streak(today),
             mastery: self.history.all_subjects(),
             goals: self.goals(),
+            cleared: self.cleared.clone(),
         }
     }
 

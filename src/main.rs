@@ -9,6 +9,7 @@ mod achievements;
 mod agenda;
 mod app;
 mod backup;
+mod cleared;
 mod config;
 mod fire;
 mod history;

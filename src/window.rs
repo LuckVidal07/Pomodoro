@@ -195,6 +195,8 @@ struct Window {
     /// Dia da semana, com 0 na segunda-feira.
     today: usize,
     slot: agenda::Draft,
+    /// A agenda que espera o segundo clique para ser limpa: a mensal, se verdadeiro.
+    clearing_agenda: Option<bool>,
     /// Quantas vezes pediu outra dica.
     tip_offset: usize,
     /// Ausente nos testes, que não dependem do tema do usuário.
@@ -211,6 +213,7 @@ impl Window {
         let today = weekday();
         Self {
             today,
+            clearing_agenda: None,
             slot: agenda::Draft::new(today, state.config.agenda_mensal),
             tip_offset: 0,
             draft: state.config.clone(),
@@ -873,6 +876,8 @@ impl Window {
             card(ui, |ui| self.subject_settings(ui));
             ui.add_space(8.0);
             card(ui, |ui| self.group_settings(ui));
+            ui.add_space(8.0);
+            card(ui, |ui| self.agenda_settings(ui));
             ui.add_space(8.0);
             card(ui, |ui| self.backup_settings(ui));
             ui.add_space(8.0);
@@ -1977,6 +1982,7 @@ mod tests {
     fn snapshot() -> Snapshot {
         let config = Config::default();
         Snapshot {
+            cleared: Vec::new(),
             phase: Phase::Focus,
             running: false,
             fresh: true,
@@ -2630,6 +2636,36 @@ mod tests {
         h.run();
         assert!(h.get_by_label("Semanal").rect().top() > 0.0);
         assert!(h.get_by_label("Cronograma da semana").rect().top() > 0.0);
+    }
+
+    #[test]
+    fn limpa_a_agenda_em_dois_cliques_e_restaura() {
+        let (mut h, sent, tx) = window(Tab::Settings);
+        let mut state = snapshot();
+        state.config.cronograma = vec![Slot::new(0, 480, 60, "Projeto")];
+        tx.send(state.clone()).unwrap();
+        h.run();
+        h.get_by_label("1 sessão");
+        h.get_by_label("Limpar semanal").scroll_to_me();
+        h.run();
+        h.get_by_label("Limpar semanal").click();
+        h.run();
+        assert!(sent.borrow().is_empty());
+        h.get_by_label("Limpar mesmo?").click();
+        h.run();
+        assert_eq!(*sent.borrow(), [Request::ClearAgenda(false)]);
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
+        let when = day.and_hms_opt(11, 5, 0).unwrap();
+        state.cleared = crate::cleared::with_copy(&[], &state.config, false, when).unwrap();
+        state.config.cronograma.clear();
+        tx.send(state).unwrap();
+        h.run();
+        h.get_by_label("Limpa em 30/12 às 11:05: 1 sessão");
+        h.get_by_label("Restaurar").scroll_to_me();
+        h.run();
+        h.get_by_label("Restaurar").click();
+        h.run();
+        assert_eq!(sent.borrow()[1], Request::RestoreAgenda(when));
     }
 
     #[test]
