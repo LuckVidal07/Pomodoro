@@ -12,7 +12,7 @@ use super::{
 };
 use crate::agenda::{
     Planned, Repeat, Slot, current, date_text, first_of_month, format_time, month_name, parse_time,
-    plan, weekday_name,
+    plan, upcoming, weekday_name,
 };
 use crate::history::format_duration;
 use crate::ipc::{Request, Tab};
@@ -355,10 +355,23 @@ impl Window {
         let now = Local::now();
         let today = now.date_naive();
         let plan = plan(config.agenda(), today, &self.state.today_subjects);
-        let slot = &current(&plan, now.hour() * 60 + now.minute())?.slot;
+        let slot = match current(&plan, now.hour() * 60 + now.minute()) {
+            Some(planned) => &planned.slot,
+            None if plan.is_empty() => upcoming(config.agenda(), today)?.slot,
+            None => return None,
+        };
         let found = config.agenda().iter().find(|s| *s == slot)?;
         let ours = config.seguir_agenda && found.materia == config.materia_atual;
         (ours && !found.conteudo.is_empty()).then_some(&found.conteudo)
+    }
+
+    /// Seguindo a agenda, mas sem nenhuma sessão hoje nem depois.
+    pub(super) fn nothing_to_follow(&self) -> bool {
+        let agenda = self.state.config.agenda();
+        let today = Local::now().date_naive();
+        self.state.config.seguir_agenda
+            && !agenda.iter().any(|s| s.falls_on(today))
+            && upcoming(agenda, today).is_none()
     }
 
     /// No Timer: o horário que a agenda pede agora e o que vem depois.
@@ -370,6 +383,24 @@ impl Window {
         let minute = now.hour() * 60 + now.minute();
         let muted =
             |text: String| Label::new(RichText::new(text).size(14.0).color(pal().muted)).truncate();
+        // Em um dia vazio, segue a próxima sessão.
+        let next = upcoming(config.agenda(), today).filter(|_| plan.is_empty());
+        if let Some(next) = next {
+            let name = RichText::new(&config.materia_atual).font(bold(16.0));
+            ui.add(Label::new(name).truncate());
+            let empty = t!("Nada na agenda de hoje", "Nothing scheduled today");
+            ui.add(muted(empty.into()));
+            let materia = &next.slot.materia;
+            ui.add(muted(if config.materia_atual == *materia {
+                next.text()
+            } else {
+                tf!(
+                    "Depois deste foco: {materia}",
+                    "After this focus: {materia}"
+                )
+            }));
+            return;
+        }
         let Some(planned) = current(&plan, minute) else {
             let text = if plan.is_empty() {
                 t!("Nada na agenda de hoje", "Nothing scheduled today")

@@ -115,7 +115,8 @@ guardada, e **Restaurar** devolve as sessões sem mexer nas que você marcou dep
 
 No **Timer**, escolha entre **Matéria livre**, em que você decide o que estudar,
 e **Seguir agenda**, em que a matéria muda sozinha: vale o horário em curso ou,
-fora dele, o primeiro do dia ainda não cumprido. Um foco já começado nunca troca
+fora dele, o primeiro do dia ainda não cumprido. Em um dia vazio, vale a próxima
+sessão marcada. Um foco já começado nunca troca
 de matéria, e escolher uma matéria à mão volta para o modo livre.
 
 O mesmo modo fica no menu da bandeja, em **Matéria > Seguir agenda**. Com ele

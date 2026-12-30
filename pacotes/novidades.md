@@ -1,5 +1,8 @@
 ## Novidades
 
+**1.4.1**: em um dia sem horário, **Seguir agenda** passa para a próxima sessão e mostra
+quando ela é. Antes, o checklist da matéria anterior continuava aparecendo.
+
 **1.4.0**: em Ajustes, **Limpar agenda** esvazia a semanal ou a mensal e guarda uma cópia
 para restaurar.
 
@@ -52,6 +55,9 @@ O instalador do Windows não tem assinatura paga, então o SmartScreen pode avis
 que o app não é conhecido: **Mais informações > Executar assim mesmo**.
 
 ## What's new
+
+**1.4.1**: on a day with no time slot, **Follow schedule** moves on to the next session and
+shows when it is. Before, the previous subject's checklist stayed on screen.
 
 **1.4.0**: in Settings, **Clear schedule** empties the weekly or monthly schedule and
 keeps a copy you can restore.

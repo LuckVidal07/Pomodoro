@@ -313,6 +313,39 @@ pub fn current(plan: &[Planned], minute: u32) -> Option<&Planned> {
     now.or_else(|| pending.next())
 }
 
+/// A primeira sessão depois de hoje. Em um dia vazio, é ela que o app segue.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Upcoming<'a> {
+    pub date: NaiveDate,
+    pub slot: &'a Slot,
+}
+
+pub fn upcoming(slots: &[Slot], today: NaiveDate) -> Option<Upcoming<'_>> {
+    let next = |slot: &Slot| match slot.date() {
+        Some(date) => (date > today).then_some(date),
+        None => (1..=7)
+            .map(|n| today + Days::new(n))
+            .find(|d| slot.falls_on(*d)),
+    };
+    let dated = slots.iter().filter_map(|slot| {
+        let date = next(slot)?;
+        Some(Upcoming { date, slot })
+    });
+    dated.min_by_key(|u| (u.date, u.slot.start()))
+}
+
+impl Upcoming<'_> {
+    /// "Próxima: seg, 4 de janeiro, 20:00".
+    pub fn text(&self) -> String {
+        let weekday = weekday_name(self.date.weekday().num_days_from_monday() as usize);
+        let (date, time) = (date_text(self.date), &self.slot.inicio);
+        tf!(
+            "Próxima: {weekday}, {date}, {time}",
+            "Next: {weekday}, {date}, {time}"
+        )
+    }
+}
+
 /// Horários que começaram depois de `from` e até `now`.
 pub fn starting(slots: &[Slot], from: NaiveDateTime, now: NaiveDateTime) -> Vec<&Slot> {
     let due = |slot: &&Slot| {
@@ -346,6 +379,30 @@ pub fn parse_time(text: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn acha_a_proxima_sessao() {
+        let day = |d| NaiveDate::from_ymd_opt(2026, 12, d).unwrap(); // 30 é quarta
+        assert_eq!(upcoming(&[], day(30)), None);
+        let january = NaiveDate::from_ymd_opt(2027, 1, 4).unwrap();
+        let monthly = [
+            Slot::on(day(29), 480, 60, "Passada", ""),
+            Slot::on(january, 1270, 30, "Depois", ""),
+            Slot::on(january, 1200, 60, "Certa", ""),
+        ];
+        let found = upcoming(&monthly, day(30)).unwrap();
+        assert_eq!(found.slot.materia, "Certa");
+        assert_eq!(found.text(), "Próxima: seg, 4 de janeiro, 20:00");
+        assert_eq!(upcoming(&monthly[..1], day(30)), None);
+        let weekly = [
+            Slot::new(1, 480, 60, "Terça"),
+            Slot::new(4, 480, 60, "Sexta"),
+        ];
+        assert_eq!(upcoming(&weekly, day(30)).unwrap().slot.materia, "Sexta");
+        // Só no mesmo dia da semana: a próxima é daqui a sete dias.
+        let found = upcoming(&weekly[..1], day(29)).unwrap().date;
+        assert_eq!(found, NaiveDate::from_ymd_opt(2027, 1, 5).unwrap());
+    }
 
     /// 2 de março de 2026 é uma segunda-feira.
     fn march(day: u32) -> NaiveDate {

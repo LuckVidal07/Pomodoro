@@ -392,8 +392,10 @@ impl Window {
                     self.subject_picker(ui);
                 });
             }
-            self.subject_links(ui);
-            self.current_note(ui);
+            if !self.nothing_to_follow() {
+                self.subject_links(ui);
+                self.current_note(ui);
+            }
             // O anel usa o que sobra depois dos controles.
             let size = (ui.available_height() - 205.0).clamp(130.0, 320.0);
             ui.add_space(6.0);
@@ -1319,22 +1321,26 @@ fn group_filter(ui: &mut Ui, config: &Config, width: f32) -> Option<String> {
     let all = t!("Todos", "All");
     let current = config.filtro_grupo.as_str();
     let mut chosen = None;
-    ComboBox::from_id_salt(("filtro de grupo", config.grupos.len()))
-        .width(width)
-        .height(list_height(ui))
-        .truncate()
-        .selected_text(if current.is_empty() { all } else { current })
-        .show_ui(ui, |ui| {
-            let groups = config.grupos.iter().map(|g| g.nome.as_str());
-            for name in std::iter::once("").chain(groups) {
-                let label = if name.is_empty() { all } else { name };
-                if ui.selectable_label(name == current, label).clicked() {
-                    chosen = Some(name.to_owned());
+    // O egui corta o texto pela largura livre, e não pela do campo.
+    ui.scope(|ui| {
+        ui.set_max_width(width);
+        ComboBox::from_id_salt(("filtro de grupo", config.grupos.len()))
+            .width(width)
+            .height(list_height(ui))
+            .truncate()
+            .selected_text(if current.is_empty() { all } else { current })
+            .show_ui(ui, |ui| {
+                let groups = config.grupos.iter().map(|g| g.nome.as_str());
+                for name in std::iter::once("").chain(groups) {
+                    let label = if name.is_empty() { all } else { name };
+                    if ui.selectable_label(name == current, label).clicked() {
+                        chosen = Some(name.to_owned());
+                    }
                 }
-            }
-        })
-        .response
-        .on_hover_text(t!("Mostrar só um grupo", "Show only one group"));
+            })
+            .response
+            .on_hover_text(t!("Mostrar só um grupo", "Show only one group"));
+    });
     chosen
 }
 
@@ -2273,6 +2279,48 @@ mod tests {
         h.get_by_label("Edital").click();
         h.run();
         assert_eq!(h.state().tab, Tab::Agenda);
+    }
+
+    #[test]
+    fn grupo_de_nome_longo_nao_alarga_a_janela() {
+        let (mut h, _sent, tx) = window(Tab::Timer);
+        let mut state = snapshot();
+        let mut left = Vec::new();
+        for name in ["Mat", "Preparação para o concurso"] {
+            state.config.grupos.clear();
+            state.config.add_group(name);
+            state.config.set_group("Estudo", Some(name));
+            state.config.filtro_grupo = name.into();
+            tx.send(state.clone()).unwrap();
+            h.run();
+            left.push(h.get_by_label("Iniciar").rect());
+        }
+        assert_eq!(left[0], left[1]);
+    }
+
+    #[test]
+    fn em_dia_vazio_o_timer_segue_a_proxima_sessao() {
+        let (mut h, _sent, tx) = window(Tab::Timer);
+        let mut state = snapshot();
+        state.config.seguir_agenda = true;
+        state.config.add_items("Projeto", vec![Item::new("Antigo")]);
+        state.config.materia_atual = "Projeto".into();
+        tx.send(state.clone()).unwrap();
+        h.run();
+        assert!(h.query_by_label("Checklist 0/1").is_none(), "nada a seguir");
+        let date = Local::now().date_naive() + chrono::Days::new(3);
+        state.config.agenda_mensal = true;
+        state.config.cronograma_mensal = vec![Slot::on(date, 1200, 60, "Estudo", "Edital")];
+        tx.send(state.clone()).unwrap();
+        h.run();
+        h.get_by_label("Depois deste foco: Estudo");
+        state.config.materia_atual = "Estudo".into();
+        tx.send(state).unwrap();
+        h.run();
+        h.get_by_label("Nada na agenda de hoje");
+        h.get_by_label_contains("Próxima: ");
+        h.get_by_label("Edital");
+        assert!(h.query_by_label("Checklist 0/1").is_none());
     }
 
     #[test]

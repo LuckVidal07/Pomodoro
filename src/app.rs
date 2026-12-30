@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 use chrono::{Datelike, Days, Local, NaiveDate, NaiveDateTime, Timelike};
 
 use crate::achievements;
-use crate::agenda::{self, Planned, Slot, weekday_name};
+use crate::agenda::{self, Planned, Slot, Upcoming, weekday_name};
 use crate::backup::Backup;
 use crate::cleared::{self, Cleared};
 use crate::config::{Config, Item, PRESETS, clean_subject, shorten};
@@ -782,9 +782,15 @@ impl App {
             return;
         }
         let (plan, minute) = self.day_plan();
-        if let Some(planned) = agenda::current(&plan, minute) {
-            self.select_subject(planned.slot.materia.clone());
+        let slot = agenda::current(&plan, minute).map(|p| &p.slot);
+        let next = self.upcoming().map(|u| u.slot);
+        if let Some(slot) = slot.or(next.filter(|_| plan.is_empty())) {
+            self.select_subject(slot.materia.clone());
         }
+    }
+
+    fn upcoming(&self) -> Option<Upcoming<'_>> {
+        agenda::upcoming(self.config.agenda(), Local::now().date_naive())
     }
 
     /// Os horários de hoje e o minuto atual do dia.
@@ -810,10 +816,17 @@ impl App {
         self.set_follow(!self.config.seguir_agenda);
         if self.config.seguir_agenda && self.day_plan().0.is_empty() {
             let subject = escape_markup(&self.config.materia_atual);
-            let body = tf!(
-                "Até ter um horário, o foco conta para {subject}.",
-                "Until there is a time slot, focus time counts toward {subject}."
-            );
+            let body = match self.upcoming() {
+                Some(next) => tf!(
+                    "{}. Até lá, o foco conta para {subject}.",
+                    "{}. Until then, focus time counts toward {subject}.",
+                    next.text()
+                ),
+                None => tf!(
+                    "Até ter um horário, o foco conta para {subject}.",
+                    "Until there is a time slot, focus time counts toward {subject}."
+                ),
+            };
             let cmd = Cmd::OpenWindow(Tab::Agenda);
             let title = self.empty_agenda_text();
             system::notify_with_action(
@@ -1140,7 +1153,12 @@ impl App {
                 tf!("Agenda: {subject}", "Schedule: {subject}")
             }
             None if plan.is_empty() => {
-                items.extend([info(self.empty_agenda_text()), info(&extra)]);
+                items.push(info(self.empty_agenda_text()));
+                if let Some(next) = self.upcoming() {
+                    let title = shorten(&next.slot.title(), 60);
+                    items.push(info(&format!("{}, {title}", next.text())));
+                }
+                items.push(info(&extra));
                 t!("Agenda: nada hoje", "Schedule: nothing today").into()
             }
             None => {
@@ -1208,7 +1226,10 @@ impl App {
                 "After this focus: {}",
                 p.slot.materia
             ),
-            None if plan.is_empty() => self.empty_agenda_text().into(),
+            None if plan.is_empty() => match self.upcoming() {
+                Some(next) => next.text(),
+                None => self.empty_agenda_text().into(),
+            },
             None => t!("Agenda de hoje concluída", "Today's schedule is done").into(),
         };
         format!("{}<br>", escape_markup(&text))
@@ -1474,7 +1495,7 @@ impl Tray for App {
         } else {
             (t!("Continuar", "Resume"), "media-playback-start")
         };
-        vec![
+        let mut items = vec![
             info(&self.status_text()),
             item(t!("Abrir janela", "Open window"), "window-new", |app| {
                 app.send(Cmd::OpenWindow(Tab::Timer));
@@ -1496,7 +1517,13 @@ impl Tray for App {
             }),
             MenuItem::Separator,
             self.subject_menu(),
-            self.checklist_menu(),
+        ];
+        // Sem sessão para seguir, o checklist seria o de uma matéria antiga.
+        let nothing = self.day_plan().0.is_empty() && self.upcoming().is_none();
+        if !(self.config.seguir_agenda && nothing) {
+            items.push(self.checklist_menu());
+        }
+        items.extend([
             self.rhythm_menu(),
             self.stats_menu(),
             self.options_menu(),
@@ -1504,7 +1531,8 @@ impl Tray for App {
             item(t!("Sair", "Quit"), "application-exit", |app| {
                 app.send(Cmd::Quit);
             }),
-        ]
+        ]);
+        items
     }
 }
 
