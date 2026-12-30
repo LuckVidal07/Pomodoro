@@ -2141,6 +2141,9 @@ mod tests {
         let mut state = snapshot();
         state.config.cronograma = vec![slot.clone()];
         tx.send(state).unwrap();
+        h.run();
+        assert_eq!(h.state().slot.start, 20 * 60, "sugere o próximo livre");
+        h.state_mut().slot.edited = true;
         h.state_mut().slot.start = 19 * 60 + 30;
         h.run();
         h.get_by_label("Conflita com Estudo, 19:00 às 20:00.");
@@ -2157,11 +2160,12 @@ mod tests {
         let mut state = snapshot();
         state.config.cronograma = vec![Slot::new(0, 480, 60, "Projeto")];
         tx.send(state.clone()).unwrap();
+        h.state_mut().slot.day = 0;
         h.run();
-        h.get_by_label("1h por semana");
+        h.get_by_label("1h na semana inteira");
         h.get_by_label("Mensal").click();
         h.run();
-        assert!(h.query_by_label("1h por semana").is_none());
+        assert!(h.query_by_label("1h na semana inteira").is_none());
         h.get_by_label("Usar esta").click();
         h.run();
         assert_eq!(*sent.borrow(), [Request::UseMonthly(true)]);
@@ -2186,8 +2190,8 @@ mod tests {
         tx.send(state).unwrap();
         h.run();
         h.get_by_label("Edital");
-        h.get_by_label("3h em março");
-        h.get_by_label("Limpar").click();
+        h.get_by_label("3h em março inteiro");
+        h.get_by_label("Limpar do mês").click();
         h.run();
         assert!(sent.borrow().is_empty(), "pede confirmação");
         h.get_by_label("Remover 3?").click();
@@ -2578,28 +2582,25 @@ mod tests {
     }
 
     #[test]
-    fn agenda_lista_as_materias_sem_horario() {
-        let (mut h, sent, tx) = window(Tab::Agenda);
+    fn agenda_mostra_so_as_materias_do_dia() {
+        let (mut h, _sent, tx) = window(Tab::Agenda);
         let mut state = snapshot();
-        state.config.add_group("Letras");
-        state.config.set_group("Leitura", Some("Letras"));
-        state.config.cronograma = vec![Slot::new(0, 480, 60, "Projeto")];
-        tx.send(state.clone()).unwrap();
-        h.run();
-        h.get_by_label("Letras");
-        h.get_by_label("Sem grupo");
-        assert_eq!(h.query_all_by_label("sem horário").count(), 3);
-        h.get_by_label("Leitura").click();
-        h.run();
-        assert_eq!(h.state().slot.subject.as_deref(), Some("Leitura"));
-        // Com o filtro, só as do grupo e as que já têm horário.
-        state.config.set_filter("Letras");
+        state.config.cronograma = vec![
+            Slot::new(0, 480, 60, "Projeto"),
+            Slot::new(1, 480, 90, "Leitura"),
+        ];
         tx.send(state).unwrap();
+        h.state_mut().slot.day = 0;
         h.run();
-        assert_eq!(h.query_all_by_label("sem horário").count(), 1);
-        h.get_by_label("Projeto").click();
+        h.get_by_label("1h, seg");
+        h.get_by_label("2h30 na semana inteira");
+        // Uma vez no cronograma do dia e outra nas horas dele.
+        assert_eq!(h.query_all_by_label("Projeto").count(), 2);
+        assert!(h.query_by_label("Leitura").is_none());
+        h.get_by_label("qua").click();
         h.run();
-        assert_eq!(*sent.borrow(), [Request::FilterGroup(String::new())]);
+        assert!(h.query_by_label("Projeto").is_none());
+        assert!(h.query_by_label("2h30 na semana inteira").is_none());
     }
 
     #[test]
