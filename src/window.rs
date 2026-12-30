@@ -4,6 +4,7 @@
 mod achievements;
 mod agenda;
 mod checklist;
+mod donation;
 mod tips;
 
 use std::cell::Cell;
@@ -1742,6 +1743,7 @@ fn about(ui: &mut Ui) -> bool {
     ui.label(format!("{APP_NAME} {VERSION}"));
     ui.label(RichText::new(tf!("Criado por {AUTHOR}", "Created by {AUTHOR}")).color(pal().muted));
     ui.add_space(4.0);
+    donation::donation(ui);
     let button =
         Button::new(t!("Abrir registro de erros", "Open error log")).corner_radius(BUTTON_RADIUS);
     hand(ui.add(button))
@@ -2777,6 +2779,35 @@ mod tests {
         h.get_by_label("Abrir registro de erros").click();
         h.run();
         assert_eq!(*sent.borrow(), [Request::OpenLog]);
+    }
+
+    #[test]
+    fn doacao_abre_e_copia_o_codigo_pix() {
+        let (mut h, sent, _tx) = window(Tab::Settings);
+        h.run();
+        assert!(h.query_by_label("QR Code do Pix").is_none());
+        h.get_by_label("Apoiar o projeto").scroll_to_me();
+        h.run();
+        h.get_by_label("Apoiar o projeto").click();
+        h.run();
+        h.get_by_label("QR Code do Pix");
+        h.get_by_label("Copiar código Pix").scroll_to_me();
+        h.run();
+        h.get_by_label("Copiar código Pix").click();
+        h.step();
+        let copied =
+            h.output().platform_output.commands.iter().any(
+                |c| matches!(c, egui::OutputCommand::CopyText(t) if t.contains("br.gov.bcb.pix")),
+            );
+        assert!(copied);
+        h.run();
+        h.get_by_label("Código copiado");
+        h.get_by_label("Fechar doação").scroll_to_me();
+        h.run();
+        h.get_by_label("Fechar doação").click();
+        h.run();
+        assert!(h.query_by_label("QR Code do Pix").is_none());
+        assert!(sent.borrow().is_empty());
     }
 
     #[test]

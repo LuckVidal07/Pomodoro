@@ -143,6 +143,21 @@ If you installed with `./instalar.sh`, quit the app and delete:
 - `~/.local/share/icons/hicolor/scalable/apps/pomodoro-chama.svg`
 - `~/.config/autostart/pomodoro.desktop`, if it exists
 
+## Support the project
+
+Pomodoro is free. If you want to support it, donate any amount with Pix. It only works
+from Brazilian bank apps:
+
+<img src="docs/imagens/pix.png" alt="Pix QR code for donations" width="220">
+
+Pix copy and paste code:
+
+```text
+00020126770014br.gov.bcb.pix0136e01cf83c-64a0-4174-8ba9-3e887fdcdf1b0215Doacao Pomodoro5204000053039865802BR5925LUCAS RENAN CARDOSO VIDAL6006BRASIL62120508POMODORO63046F44
+```
+
+Donations are voluntary and do not include any product, service, support or extra feature.
+
 ## Author
 
 Lucas Renan Cardoso Vidal

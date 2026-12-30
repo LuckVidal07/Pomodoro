@@ -1,6 +1,6 @@
 [package]
 name = "pomodoro"
-version = "1.4.2"
+version = "1.5.0"
 authors = ["Lucas Renan Cardoso Vidal"]
 edition = "2024"
 license = "PolyForm-Noncommercial-1.0.0"

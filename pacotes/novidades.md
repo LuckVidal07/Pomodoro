@@ -1,5 +1,8 @@
 ## Novidades
 
+**1.5.0**: em **Ajustes > Sobre**, **Apoiar o projeto** mostra um QR Code para doar por Pix.
+A doação é voluntária, e o app continua igual para todos.
+
 **1.4.2**: nova licença, a PolyForm Noncommercial 1.0.0. O uso continua gratuito, mas o uso
 comercial não é permitido. O app funciona igual à 1.4.1.
 
@@ -58,6 +61,9 @@ O instalador do Windows não tem assinatura paga, então o SmartScreen pode avis
 que o app não é conhecido: **Mais informações > Executar assim mesmo**.
 
 ## What's new
+
+**1.5.0**: in **Settings > About**, **Support the project** shows a QR code to donate with
+Pix, from Brazilian bank apps. Donations are voluntary, and the app stays the same for everyone.
 
 **1.4.2**: new license, PolyForm Noncommercial 1.0.0. The app is still free to use, but
 commercial use is not allowed. It works the same as 1.4.1.

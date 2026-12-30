@@ -225,6 +225,20 @@ Saia do app e apague:
 - `~/.local/share/icons/hicolor/scalable/apps/pomodoro-chama.svg`
 - `~/.config/autostart/pomodoro.desktop`, se existir
 
+## Apoiar o projeto
+
+O Pomodoro é gratuito. Se quiser apoiar, doe qualquer valor por Pix:
+
+<img src="docs/imagens/pix.png" alt="QR Code do Pix para doação" width="220">
+
+Pix copia e cola:
+
+```text
+00020126770014br.gov.bcb.pix0136e01cf83c-64a0-4174-8ba9-3e887fdcdf1b0215Doacao Pomodoro5204000053039865802BR5925LUCAS RENAN CARDOSO VIDAL6006BRASIL62120508POMODORO63046F44
+```
+
+A doação é voluntária e não dá direito a produto, serviço, suporte ou função extra.
+
 ## Autor
 
 Lucas Renan Cardoso Vidal
