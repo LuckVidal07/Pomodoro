@@ -33,16 +33,27 @@ pub enum Tab {
     Achievements,
     Tips,
     Settings,
+    About,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 6] = [
+    /// As abas com nome na barra. O Sobre fica à parte, no coração.
+    pub const BAR: [Tab; 6] = [
         Tab::Timer,
         Tab::Agenda,
         Tab::Stats,
         Tab::Achievements,
         Tab::Tips,
         Tab::Settings,
+    ];
+    pub const ALL: [Tab; 7] = [
+        Tab::Timer,
+        Tab::Agenda,
+        Tab::Stats,
+        Tab::Achievements,
+        Tab::Tips,
+        Tab::Settings,
+        Tab::About,
     ];
 
     pub fn label(self) -> &'static str {
@@ -53,6 +64,7 @@ impl Tab {
             Tab::Achievements => t!("Conquistas", "Achievements"),
             Tab::Tips => t!("Dicas", "Tips"),
             Tab::Settings => t!("Ajustes", "Settings"),
+            Tab::About => t!("Sobre e apoiar", "About and support"),
         }
     }
 
@@ -65,6 +77,7 @@ impl Tab {
             Tab::Achievements => "conquistas",
             Tab::Tips => "dicas",
             Tab::Settings => "ajustes",
+            Tab::About => "sobre",
         }
     }
 

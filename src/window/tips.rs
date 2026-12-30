@@ -41,7 +41,7 @@ impl Window {
         let tip = daily(day + self.tip_offset);
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(80.0, 88.0), Sense::hover());
-            paint_mascot(ui.painter(), rect, Mood::Waiting);
+            paint_mascot(ui.painter(), rect, Mood::Waiting, None);
             ui.add_space(4.0);
             ui.vertical(|ui| {
                 ui.label(

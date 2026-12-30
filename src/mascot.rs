@@ -1,4 +1,8 @@
 //! A chama da ofensiva: um símbolo pequeno e uma mascote com expressões.
+//!
+//! A animação é função do instante atual, sem estado guardado entre quadros.
+
+use std::f32::consts::{PI, TAU};
 
 use eframe::egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2, vec2};
 
@@ -65,9 +69,33 @@ impl Mood {
 struct Pen<'a> {
     painter: &'a Painter,
     rect: Rect,
+    /// Relógio da animação, em segundos. Sem ele, o desenho fica parado.
+    time: Option<f32>,
 }
 
 impl Pen<'_> {
+    /// Vaivém de -1 a 1, com `period` segundos por volta. Parado, vale 0.
+    fn sway(&self, period: f32, offset: f32) -> f32 {
+        self.time.map_or(0.0, |t| (t / period * TAU + offset).sin())
+    }
+
+    /// Fração já percorrida de um ciclo que recomeça, de 0 a 1.
+    fn cycle(&self, period: f32, offset: f32) -> Option<f32> {
+        self.time.map(|t| (t / period + offset).rem_euclid(1.0))
+    }
+
+    /// Abertura dos olhos: 1 na maior parte do tempo e quase 0 ao piscar.
+    fn eyelids(&self) -> f32 {
+        const EVERY: f32 = 3.6;
+        const BLINK: f32 = 0.18;
+        let Some(t) = self.time else { return 1.0 };
+        let t = t.rem_euclid(EVERY) - (EVERY - BLINK);
+        if t < 0.0 {
+            return 1.0;
+        }
+        (2.0 * t / BLINK - 1.0).abs().max(0.12)
+    }
+
     fn at(&self, x: f32, y: f32) -> Pos2 {
         self.rect.min + self.rect.size() * vec2(x, y)
     }
@@ -126,14 +154,28 @@ impl Pen<'_> {
 
 /// Símbolo simples da chama, para espaços pequenos.
 pub fn paint_flame(painter: &Painter, rect: Rect, outer: Color32, inner: Color32) {
-    let pen = Pen { painter, rect };
+    let pen = Pen {
+        painter,
+        rect,
+        time: None,
+    };
     drop_shape(painter, pen.part(0.0, 0.26, 0.62, 0.66), -0.16, [outer; 2]);
     drop_shape(painter, pen.part(0.04, 0.0, 0.96, 1.0), 0.1, [outer; 2]);
     drop_shape(painter, pen.part(0.27, 0.47, 0.5, 0.45), 0.06, [inner; 2]);
 }
 
-pub fn paint_mascot(painter: &Painter, rect: Rect, mood: Mood) {
-    let pen = Pen { painter, rect };
+/// Sem `time`, a mascote fica parada.
+pub fn paint_mascot(painter: &Painter, rect: Rect, mood: Mood, time: Option<f32>) {
+    let whole = Pen {
+        painter,
+        rect,
+        time,
+    };
+    let pen = Pen {
+        painter,
+        rect: breathing(&whole, mood),
+        time,
+    };
     if mood == Mood::Extinguished {
         return paint_extinguished(&pen);
     }
@@ -141,14 +183,21 @@ pub fn paint_mascot(painter: &Painter, rect: Rect, mood: Mood) {
     let [light, main, deep] = if frozen { ICE } else { [LIGHT, ORANGE, DEEP] };
     // Fagulhas soltas em volta.
     if !matches!(mood, Mood::Sleeping | Mood::Frozen) {
-        for (x, y, size) in [
-            (0.1, 0.2, 0.06),
-            (0.9, 0.24, 0.07),
-            (0.02, 0.42, 0.045),
-            (0.78, 0.04, 0.05),
+        let period = if mood == Mood::Focused { 1.3 } else { 2.4 };
+        for (x, y, size, offset) in [
+            (0.1, 0.2, 0.06, 0.0),
+            (0.9, 0.24, 0.07, 0.55),
+            (0.02, 0.42, 0.045, 0.3),
+            (0.78, 0.04, 0.05, 0.8),
         ] {
-            let spark = pen.part(x - size / 2.0, y, size, size * 1.7);
-            drop_shape(painter, spark, 0.15, [LIGHT, ORANGE]);
+            // Sobem, aparecendo e sumindo aos poucos.
+            let cycle = whole.cycle(period, offset);
+            let rise = cycle.map_or(0.0, |c| 0.1 - 0.2 * c);
+            let alpha = cycle.map_or(1.0, |c| (c * PI).sin());
+            let x = x + 0.012 * whole.sway(period / 1.7, offset * TAU);
+            let spark = whole.part(x - size / 2.0, y + rise, size, size * 1.7);
+            let colors = [LIGHT, ORANGE].map(|c| c.gamma_multiply(alpha));
+            drop_shape(painter, spark, 0.15, colors);
         }
     }
     for x in [0.38, 0.62] {
@@ -157,9 +206,25 @@ pub fn paint_mascot(painter: &Painter, rect: Rect, mood: Mood) {
 
     // Corpo: três línguas de fogo sobre uma base redonda.
     let body = [main, deep];
-    drop_shape(painter, pen.part(0.08, 0.2, 0.5, 0.68), -0.22, body);
-    drop_shape(painter, pen.part(0.42, 0.16, 0.5, 0.72), 0.24, body);
-    drop_shape(painter, pen.part(0.1, 0.0, 0.8, 0.92), 0.08, [light, deep]);
+    // Cada uma balança no seu tempo. Congelada, não balança.
+    let (period, reach) = match mood {
+        Mood::Frozen => (1.0, 0.0),
+        Mood::Sleeping => (4.0, 0.5),
+        Mood::Focused => (0.9, 1.0),
+        _ => (1.7, 1.0),
+    };
+    let lean = |slower: f32, offset: f32| reach * pen.sway(period * slower, offset);
+    let left = -0.22 + 0.07 * lean(1.0, 0.0);
+    let right = 0.24 + 0.07 * lean(1.23, 1.9);
+    let middle = 0.08 + 0.055 * lean(1.41, 0.8);
+    drop_shape(painter, pen.part(0.08, 0.2, 0.5, 0.68), left, body);
+    drop_shape(painter, pen.part(0.42, 0.16, 0.5, 0.72), right, body);
+    drop_shape(
+        painter,
+        pen.part(0.1, 0.0, 0.8, 0.92),
+        middle,
+        [light, deep],
+    );
     // Brilho no miolo: camadas fracas, uma dentro da outra, para não ter borda.
     for i in 0..10 {
         let size = 1.0 - i as f32 * 0.09;
@@ -171,8 +236,30 @@ pub fn paint_mascot(painter: &Painter, rect: Rect, mood: Mood) {
     paint_arms(&pen, mood, main);
     paint_face(&pen, mood);
     if frozen {
-        paint_ice(&pen);
+        // O gelo fica parado; quem treme é a chama.
+        paint_ice(&whole);
     }
+}
+
+/// O corpo com a respiração: os pés ficam no lugar e a altura varia um pouco.
+fn breathing(pen: &Pen, mood: Mood) -> Rect {
+    let mut rect = pen.rect;
+    if pen.time.is_none() {
+        return rect;
+    }
+    if mood == Mood::Frozen {
+        return rect.translate(vec2(pen.unit(0.008) * pen.sway(0.11, 0.0), 0.0));
+    }
+    let (period, depth) = match mood {
+        Mood::Sleeping | Mood::Extinguished => (4.0, 0.045),
+        Mood::Happy | Mood::Cool => (0.9, 0.05),
+        Mood::Worried => (1.1, 0.03),
+        _ => (2.2, 0.035),
+    };
+    // Só encolhe, para não sair do espaço reservado.
+    let squash = depth * (0.5 + 0.5 * pen.sway(period, 0.0));
+    rect.min.y += rect.height() * squash;
+    rect.expand2(vec2(rect.width() * squash * 0.25, 0.0))
 }
 
 /// Bloco de gelo em volta da chama.
@@ -205,7 +292,9 @@ fn paint_extinguished(pen: &Pen) {
         let points: Vec<_> = (0..=16)
             .map(|i| {
                 let t = i as f32 / 16.0;
-                let sway = (t * std::f32::consts::TAU).sin() * 0.04;
+                // A onda sobe com a fumaça.
+                let flow = pen.cycle(2.6, 0.0).unwrap_or(0.0);
+                let sway = ((t + flow) * TAU).sin() * 0.04;
                 (x + sway, bottom + (top - bottom) * t)
             })
             .collect();
@@ -222,10 +311,12 @@ fn paint_extinguished(pen: &Pen) {
 
 fn paint_arms(pen: &Pen, mood: Mood, color: Color32) {
     let arm = |points: &[(f32, f32)]| pen.stroke(points, 0.11, color);
+    let slow = 0.02 * pen.sway(2.2, 0.0);
+    let wave = 0.045 * pen.sway(0.45, 0.0);
     match mood {
         Mood::Happy => {
-            arm(&[(0.15, 0.66), (0.05, 0.54)]);
-            arm(&[(0.85, 0.66), (0.95, 0.54)]);
+            arm(&[(0.15, 0.66), (0.05, 0.54 + wave)]);
+            arm(&[(0.85, 0.66), (0.95, 0.54 - wave)]);
         }
         Mood::Worried => {
             arm(&[(0.17, 0.78), (0.27, 0.74)]);
@@ -234,7 +325,7 @@ fn paint_arms(pen: &Pen, mood: Mood, color: Color32) {
         Mood::Cool => {
             arm(&[(0.13, 0.7), (0.1, 0.8)]);
             // Um braço para cima, comemorando.
-            arm(&[(0.87, 0.68), (0.97, 0.57)]);
+            arm(&[(0.87, 0.68), (0.97, 0.57 + wave)]);
         }
         // Abraçada, com frio.
         Mood::Frozen => {
@@ -242,8 +333,8 @@ fn paint_arms(pen: &Pen, mood: Mood, color: Color32) {
             arm(&[(0.83, 0.77), (0.66, 0.82)]);
         }
         Mood::Sleeping | Mood::Waiting | Mood::Focused | Mood::Extinguished => {
-            arm(&[(0.13, 0.7), (0.09, 0.79)]);
-            arm(&[(0.87, 0.7), (0.91, 0.79)]);
+            arm(&[(0.13, 0.7), (0.09 - slow, 0.79)]);
+            arm(&[(0.87, 0.7), (0.91 + slow, 0.79)]);
         }
     }
 }
@@ -257,8 +348,12 @@ fn paint_face(pen: &Pen, mood: Mood) {
         }
     }
     let open_eyes = |look_y: f32| {
+        let open = pen.eyelids();
         for x in EYES {
-            pen.oval(x, EYE_Y, 0.062, 0.075, INK);
+            pen.oval(x, EYE_Y, 0.062, 0.075 * open, INK);
+            if open < 0.7 {
+                continue; // de olhos quase fechados, sem brilho
+            }
             pen.oval(
                 x + 0.02,
                 EYE_Y - 0.026 + look_y,
@@ -274,7 +369,8 @@ fn paint_face(pen: &Pen, mood: Mood) {
             for x in EYES {
                 pen.curve(x, EYE_Y, 0.06, 0.035, 0.024, INK);
             }
-            pen.oval(0.5, 0.73, 0.028, 0.034, INK);
+            let breath = 1.0 + 0.3 * pen.sway(4.0, 0.0);
+            pen.oval(0.5, 0.73, 0.028 * breath, 0.034 * breath, INK);
         }
         Mood::Extinguished => {
             for x in EYES {
@@ -316,8 +412,11 @@ fn paint_face(pen: &Pen, mood: Mood) {
             pen.stroke(&[(0.73, 0.51), (0.59, 0.465)], 0.026, INK);
             pen.curve(0.5, 0.76, 0.055, -0.035, 0.024, INK);
             for x in [0.31, 0.69] {
-                let tear = pen.part(x - 0.03, 0.655, 0.06, 0.09);
-                drop_shape(pen.painter, tear, 0.0, [TEAR; 2]);
+                let cycle = pen.cycle(1.8, x);
+                let fall = cycle.map_or(0.0, |c| 0.13 * c * c);
+                let alpha = cycle.map_or(1.0, |c| ((1.0 - c) * 3.0).min(1.0));
+                let tear = pen.part(x - 0.03, 0.655 + fall, 0.06, 0.09);
+                drop_shape(pen.painter, tear, 0.0, [TEAR.gamma_multiply(alpha); 2]);
             }
         }
         Mood::Cool => {
@@ -387,6 +486,28 @@ pub fn paint_snowflake(painter: &Painter, center: Pos2, radius: f32, color: Colo
 mod tests {
     use super::*;
     use crate::streak::DayStatus;
+
+    #[test]
+    fn movimento_e_suave_e_para_sem_relogio() {
+        let ctx = eframe::egui::Context::default();
+        let painter = Painter::new(ctx, eframe::egui::LayerId::background(), Rect::EVERYTHING);
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(100.0, 110.0));
+        let pen = |time| Pen {
+            painter: &painter,
+            rect,
+            time,
+        };
+        assert_eq!(breathing(&pen(None), Mood::Waiting), rect);
+        assert_eq!((pen(None).sway(1.0, 1.0), pen(None).eyelids()), (0.0, 1.0));
+        let frames: Vec<_> = (0..240).map(|i| pen(Some(i as f32 / 30.0))).collect();
+        let blinking = frames.iter().filter(|p| p.eyelids() < 0.7).count();
+        assert!((4..20).contains(&blinking), "{blinking}");
+        for pair in frames.windows(2) {
+            let [a, b] = [0, 1].map(|i| breathing(&pair[i], Mood::Waiting));
+            assert_eq!(a.bottom(), rect.bottom(), "os pés não saem do chão");
+            assert!(a.top() >= rect.top() && (a.top() - b.top()).abs() < 1.0);
+        }
+    }
 
     #[test]
     fn humor_acompanha_a_ofensiva() {

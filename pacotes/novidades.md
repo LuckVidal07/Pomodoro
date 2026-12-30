@@ -1,5 +1,9 @@
 ## Novidades
 
+**1.6.0**: um **coração** na barra de cima abre a nova tela Sobre, com a versão, a doação por
+Pix e os links do projeto. O mascote ganhou animação ali e na aba Progresso, e a janela
+ficou um pouco mais larga.
+
 **1.5.0**: em **Ajustes > Sobre**, **Apoiar o projeto** mostra um QR Code para doar por Pix.
 A doação é voluntária, e o app continua igual para todos.
 
@@ -61,6 +65,10 @@ O instalador do Windows não tem assinatura paga, então o SmartScreen pode avis
 que o app não é conhecido: **Mais informações > Executar assim mesmo**.
 
 ## What's new
+
+**1.6.0**: a **heart** in the top bar opens the new About screen, with the version, the Pix
+donation and the project links. The mascot is now animated there and in the Progress tab,
+and the window is slightly wider.
 
 **1.5.0**: in **Settings > About**, **Support the project** shows a QR code to donate with
 Pix, from Brazilian bank apps. Donations are voluntary, and the app stays the same for everyone.

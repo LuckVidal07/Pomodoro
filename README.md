@@ -82,8 +82,9 @@ Os nomes das suas matérias não são traduzidos.
 ## Usar
 
 A janela tem seis abas: **Timer**, **Agenda**, **Progresso**, **Conquistas**, **Dicas** e
-**Ajustes** (durações, metas, som, matérias e início junto com o PC). A barra de espaço inicia ou
-pausa. Fechar a janela não para o timer: ele continua na bandeja.
+**Ajustes** (durações, metas, som, matérias e início junto com o PC). O coração, no canto da
+barra, abre o Sobre e a doação. A barra de espaço inicia ou pausa. Fechar a janela não para o
+timer: ele continua na bandeja.
 
 | No ícone da bandeja | Resultado |
 | --- | --- |
@@ -136,7 +137,7 @@ aviso do horário dela.
 ## Registro de erros
 
 O app anota erros, travamentos e a abertura e o fechamento da janela em
-`~/.local/state/pomodoro/registro.log`. Para abrir: **Ajustes > Sobre** ou, na
+`~/.local/state/pomodoro/registro.log`. Para abrir: **coração > Registro de erros** ou, na
 bandeja, **Opções > Registro de erros**. O arquivo não traz nomes de matérias e
 fica pequeno: ao chegar a 256 KB, vira `registro.antigo.log` e começa outro.
 

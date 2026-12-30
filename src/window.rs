@@ -1,10 +1,10 @@
 //! A janela do app. Não guarda estado próprio do timer: desenha o último
 //! `Snapshot` recebido e envia pedidos de volta.
 
+mod about;
 mod achievements;
 mod agenda;
 mod checklist;
-mod donation;
 mod tips;
 
 use std::cell::Cell;
@@ -32,7 +32,7 @@ use crate::i18n::{self, Language, pick};
 use crate::ipc::{Connection, Event, GoalProgress, Request, Snapshot, Tab};
 use crate::mascot::{ICE, Mood, paint_flame, paint_mascot, paint_snowflake};
 use crate::streak::{DayStatus, FREEZE_EVERY, MAX_FREEZES, Streak};
-use crate::system::{self, APP_ID, APP_NAME, AUTHOR, VERSION};
+use crate::system::{self, APP_ID, APP_NAME};
 use crate::theme::{Rgb, Theme, Watcher, mix};
 use crate::timer::Phase;
 
@@ -100,8 +100,9 @@ fn pal() -> Palette {
 const RADIUS: CornerRadius = CornerRadius::same(10);
 const BUTTON_RADIUS: CornerRadius = CornerRadius::same(7);
 /// Largura máxima do conteúdo, para não esticar em janelas grandes.
-const MAX_WIDTH: f32 = 440.0;
+const MAX_WIDTH: f32 = 480.0;
 const TAB_FONT: f32 = 14.0;
+const HEART_WIDTH: f32 = 38.0;
 const PICKER_WIDTH: f32 = 270.0;
 const FILTER_WIDTH: f32 = 122.0;
 
@@ -121,8 +122,8 @@ pub fn run(mut connection: Connection, mut tab: Tab) -> Result<(), Box<dyn Error
     let viewport = ViewportBuilder::default()
         .with_app_id(APP_ID)
         .with_title(APP_NAME)
-        .with_inner_size([440.0, 660.0])
-        .with_min_inner_size([400.0, 600.0]);
+        .with_inner_size([480.0, 660.0])
+        .with_min_inner_size([440.0, 600.0]);
     // No Linux, o ícone vem do atalho do menu de aplicativos.
     #[cfg(windows)]
     let viewport = viewport.with_icon(eframe::icon_data::from_png_bytes(system::ICON_PNG)?);
@@ -322,13 +323,23 @@ impl Window {
                     Tab::Achievements => self.achievements_tab(ui),
                     Tab::Tips => self.tips_tab(ui),
                     Tab::Settings => self.settings_tab(ui),
+                    Tab::About => self.about_tab(ui),
                 }
             });
         });
     }
 
-    /// Controle segmentado, como os do macOS.
     fn tab_bar(&mut self, ui: &mut Ui) {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let width = ui.available_width() - HEART_WIDTH - 6.0;
+            let tabs = ui.allocate_ui(vec2(width, 0.0), |ui| self.tabs(ui));
+            self.heart_button(ui, tabs.response.rect.height());
+        });
+    }
+
+    /// Controle segmentado, como os do macOS.
+    fn tabs(&mut self, ui: &mut Ui) {
         let frame = Frame::new()
             .fill(pal().well)
             .corner_radius(9)
@@ -343,13 +354,17 @@ impl Window {
                     let font = FontId::proportional(TAB_FONT);
                     let text = tab.label().to_string();
                     ui.fonts_mut(|f| f.layout_no_wrap(text, font, Color32::WHITE).size().x)
+                        .ceil()
                 };
-                let widths = Tab::ALL.map(text_width);
-                let gaps = 3.0 * (Tab::ALL.len() - 1) as f32;
+                let widths = Tab::BAR.map(text_width);
+                let gaps = 3.0 * (Tab::BAR.len() - 1) as f32;
                 let spare = ui.available_width() - gaps - widths.iter().sum::<f32>();
-                let spare = (spare / Tab::ALL.len() as f32).floor();
-                for (tab, width) in Tab::ALL.into_iter().zip(widths) {
-                    let width = width + spare;
+                let count = Tab::BAR.len() as f32;
+                let each = (spare / count).floor();
+                // Os pixels que não dividem por igual vão para as primeiras.
+                let rest = (spare - each * count).floor();
+                for (i, (tab, width)) in Tab::BAR.into_iter().zip(widths).enumerate() {
+                    let width = width + each + if (i as f32) < rest { 1.0 } else { 0.0 };
                     let selected = self.tab == tab;
                     let color = if selected { pal().text } else { pal().muted };
                     let text = RichText::new(tab.label()).size(TAB_FONT).color(color);
@@ -363,6 +378,31 @@ impl Window {
                 }
             });
         });
+    }
+
+    /// Abre o Sobre, onde fica a doação.
+    fn heart_button(&mut self, ui: &mut Ui, height: f32) {
+        let (rect, response) = ui.allocate_exact_size(vec2(HEART_WIDTH, height), Sense::click());
+        let label = Tab::About.label();
+        let selected = self.tab == Tab::About;
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, label)
+        });
+        let fill = if selected || response.hovered() {
+            pal().hover
+        } else {
+            pal().well
+        };
+        ui.painter().rect_filled(rect, 9.0, fill);
+        if response.has_focus() {
+            let ring = Stroke::new(2.0_f32, pal().mark);
+            ui.painter()
+                .rect_stroke(rect, 9.0, ring, egui::StrokeKind::Inside);
+        }
+        paint_heart(ui.painter(), rect.center(), 16.0, pal().phases[0]);
+        if hand(response).on_hover_text(label).clicked() {
+            self.tab = Tab::About;
+        }
     }
 
     // --- Timer ---
@@ -883,10 +923,6 @@ impl Window {
             card(ui, |ui| self.agenda_settings(ui));
             ui.add_space(8.0);
             card(ui, |ui| self.backup_settings(ui));
-            ui.add_space(8.0);
-            if card(ui, about) {
-                (self.send)(Request::OpenLog);
-            }
         });
         // Espera soltar o mouse ou terminar de digitar antes de enviar.
         let editing = ui.input(|i| i.pointer.any_down()) || ui.ctx().wants_keyboard_input();
@@ -1568,10 +1604,19 @@ fn capitalize(text: &str) -> String {
     })
 }
 
+/// A mascote animada. Só pede novos quadros enquanto está na tela.
+fn moving_mascot(ui: &Ui, rect: Rect, mood: Mood) {
+    if ui.is_rect_visible(rect) {
+        let time = ui.input(|i| i.time) as f32;
+        paint_mascot(ui.painter(), rect, mood, Some(time));
+        ui.ctx().request_repaint_after(Duration::from_millis(33));
+    }
+}
+
 fn streak_card(ui: &mut Ui, streak: &Streak, mood: Mood) {
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(vec2(88.0, 96.0), Sense::hover());
-        paint_mascot(ui.painter(), rect, mood);
+        moving_mascot(ui, rect, mood);
         ui.add_space(6.0);
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -1737,21 +1782,19 @@ fn small_flame(painter: &Painter, rect: Rect, streak: &Streak) {
     }
 }
 
-/// Devolve se o usuário pediu para abrir o registro de erros.
-fn about(ui: &mut Ui) -> bool {
-    heading(ui, t!("Sobre", "About"));
-    ui.label(format!("{APP_NAME} {VERSION}"));
-    ui.label(RichText::new(tf!("Criado por {AUTHOR}", "Created by {AUTHOR}")).color(pal().muted));
-    ui.add_space(4.0);
-    donation::donation(ui);
-    let button =
-        Button::new(t!("Abrir registro de erros", "Open error log")).corner_radius(BUTTON_RADIUS);
-    hand(ui.add(button))
-        .on_hover_text(t!(
-            "O que o app anotou quando algo deu errado",
-            "What the app wrote down when something went wrong"
-        ))
-        .clicked()
+/// Um quadrado apoiado na ponta, com um círculo em cada lado de cima.
+fn paint_heart(painter: &Painter, center: Pos2, width: f32, color: Color32) {
+    let half = std::f32::consts::FRAC_1_SQRT_2;
+    let r = width / (2.0 + 2.0 * half);
+    let tip = r * 2.0 * half;
+    // O desenho sobe mais do que desce a partir do meio do quadrado.
+    let c = center + vec2(0.0, (r * (1.0 + half) - tip) / 2.0);
+    let square = [(0.0, -tip), (tip, 0.0), (0.0, tip), (-tip, 0.0)];
+    let square = square.map(|(x, y)| c + vec2(x, y)).to_vec();
+    painter.add(egui::Shape::convex_polygon(square, color, Stroke::NONE));
+    for side in [-1.0, 1.0] {
+        painter.circle_filled(c + vec2(side * r * half, -r * half), r, color);
+    }
 }
 
 fn heading(ui: &mut Ui, text: &str) {
@@ -2043,6 +2086,8 @@ mod tests {
         let state = Window::new(snapshot(), rx, tab, send);
         let harness = Harness::builder()
             .with_size([420.0, 900.0])
+            // Quadros curtos: a mascote pede um novo a cada 33 ms.
+            .with_step_dt(1.0 / 60.0)
             .build_state(|ctx, w: &mut Window| w.ui(ctx), state);
         (harness, sent, tx)
     }
@@ -2680,7 +2725,7 @@ mod tests {
     #[test]
     fn cada_aba_tem_a_sua_rolagem() {
         let (mut h, _sent, _tx) = window(Tab::Settings);
-        h.get_by_label("Abrir registro de erros").scroll_to_me();
+        h.get_by_label("Exportar…").scroll_to_me();
         h.run();
         h.state_mut().tab = Tab::Agenda;
         h.run();
@@ -2772,27 +2817,18 @@ mod tests {
 
     #[test]
     fn sobre_abre_o_registro_de_erros() {
-        let (mut h, sent, _tx) = window(Tab::Settings);
+        let (mut h, sent, _tx) = window(Tab::About);
         h.run();
-        h.get_by_label("Abrir registro de erros").scroll_to_me();
-        h.run();
-        h.get_by_label("Abrir registro de erros").click();
+        h.get_by_label("Registro de erros").click();
         h.run();
         assert_eq!(*sent.borrow(), [Request::OpenLog]);
     }
 
     #[test]
-    fn doacao_abre_e_copia_o_codigo_pix() {
-        let (mut h, sent, _tx) = window(Tab::Settings);
-        h.run();
-        assert!(h.query_by_label("QR Code do Pix").is_none());
-        h.get_by_label("Apoiar o projeto").scroll_to_me();
-        h.run();
-        h.get_by_label("Apoiar o projeto").click();
+    fn sobre_mostra_a_doacao_e_copia_o_codigo_pix() {
+        let (mut h, sent, _tx) = window(Tab::About);
         h.run();
         h.get_by_label("QR Code do Pix");
-        h.get_by_label("Copiar código Pix").scroll_to_me();
-        h.run();
         h.get_by_label("Copiar código Pix").click();
         h.step();
         let copied =
@@ -2802,12 +2838,38 @@ mod tests {
         assert!(copied);
         h.run();
         h.get_by_label("Código copiado");
-        h.get_by_label("Fechar doação").scroll_to_me();
-        h.run();
-        h.get_by_label("Fechar doação").click();
-        h.run();
-        assert!(h.query_by_label("QR Code do Pix").is_none());
+        h.get_by_label("GitHub").click();
+        h.step();
+        let opened = h.output().platform_output.commands.iter().any(
+            |c| matches!(c, egui::OutputCommand::OpenUrl(o) if o.url.ends_with("LuckVidal07/Pomodoro")),
+        );
+        assert!(opened);
         assert!(sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn abas_cabem_na_menor_janela() {
+        for language in Language::ALL {
+            let (mut h, _sent, tx) = window(Tab::Timer);
+            h.set_size(vec2(440.0, 600.0));
+            let mut state = snapshot();
+            state.config.idioma = language;
+            tx.send(state).unwrap();
+            h.run();
+            // O coração fica alinhado com as abas.
+            let [timer, heart] = [Tab::Timer, Tab::About].map(|t| h.get_by_label(t.label()).rect());
+            assert!((timer.center().y - heart.center().y).abs() <= 1.0);
+            assert!((heart.right() - 420.0).abs() <= 1.0, "{heart}");
+            let mut end = 20.0;
+            for tab in Tab::ALL {
+                let rect = h.get_by_label(tab.label()).rect();
+                assert!(
+                    rect.left() >= end && rect.right() <= 420.0,
+                    "{tab:?}: {rect}"
+                );
+                end = rect.right();
+            }
+        }
     }
 
     #[test]
@@ -2831,7 +2893,9 @@ mod tests {
         h.get_by_label("Ajustes").click();
         h.run();
         h.get_by_label("Meta diária (0 desativa)");
-        h.get_by_label("Criado por Lucas Renan Cardoso Vidal");
+        h.get_by_label("Sobre e apoiar").click();
+        h.run();
+        h.get_by_label_contains("Criado por Lucas Renan Cardoso Vidal");
     }
 
     #[test]

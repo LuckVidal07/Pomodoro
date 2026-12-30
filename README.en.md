@@ -82,8 +82,9 @@ Your subject names are not translated.
 ## Use
 
 The window has six tabs: **Timer**, **Schedule**, **Progress**, **Achievements**,
-**Tips** and **Settings**. The space bar starts or pauses. Closing the window does
-not stop the timer: it keeps running in the tray.
+**Tips** and **Settings**. The heart at the end of the bar opens About and
+donations. The space bar starts or pauses. Closing the window does not stop the timer: it
+keeps running in the tray.
 
 | On the tray icon | Result |
 | --- | --- |
@@ -156,7 +157,7 @@ Pix copy and paste code:
 00020126770014br.gov.bcb.pix0136e01cf83c-64a0-4174-8ba9-3e887fdcdf1b0215Doacao Pomodoro5204000053039865802BR5925LUCAS RENAN CARDOSO VIDAL6006BRASIL62120508POMODORO63046F44
 ```
 
-Donations are voluntary and do not include any product, service, support or extra feature.
+Donations are voluntary: no product, service, support or extra feature in return.
 
 ## Author
 
