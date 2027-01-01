@@ -303,6 +303,16 @@ pub fn plan(slots: &[Slot], date: NaiveDate, studied: &[(String, u64)]) -> Vec<P
         .collect()
 }
 
+/// Desconta do horário atual o foco em andamento. Até ele terminar, o horário
+/// continua sendo o atual: a agenda não muda de matéria no meio de um foco.
+pub fn add_focus(plan: &mut [Planned], minute: u32, subject: &str, seconds: u64) {
+    let current = current(plan, minute).map(|p| p.slot.clone());
+    let planned = plan.iter_mut().find(|p| Some(&p.slot) == current.as_ref());
+    if let Some(p) = planned.filter(|p| p.slot.materia == subject) {
+        p.missing = p.missing.saturating_sub(seconds).max(1);
+    }
+}
+
 /// O que estudar agora: o horário em curso ou, fora dele, o primeiro do dia
 /// que ainda não foi cumprido, mesmo atrasado.
 pub fn current(plan: &[Planned], minute: u32) -> Option<&Planned> {
@@ -379,6 +389,25 @@ pub fn parse_time(text: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn foco_em_andamento_nao_troca_de_sessao() {
+        let date = NaiveDate::from_ymd_opt(2026, 3, 2).unwrap();
+        let slots = [
+            Slot::on(date, 480, 30, "A", ""),
+            Slot::on(date, 510, 30, "B", ""),
+        ];
+        let after = |subject, seconds| {
+            let mut plan = plan(&slots, date, &[]);
+            add_focus(&mut plan, 490, subject, seconds);
+            let current = current(&plan, 490).unwrap();
+            (current.slot.materia.clone(), current.missing)
+        };
+        assert_eq!(after("A", 600), ("A".into(), 1200));
+        // Passou do planejado: continua nela até o foco terminar.
+        assert_eq!(after("A", 9000), ("A".into(), 1));
+        assert_eq!(after("B", 600), ("A".into(), 1800));
+    }
 
     #[test]
     fn acha_a_proxima_sessao() {

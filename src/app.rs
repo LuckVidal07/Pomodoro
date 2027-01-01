@@ -6,18 +6,19 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant, SystemTime};
 
-use chrono::{Datelike, Days, Local, NaiveDate, NaiveDateTime, Timelike};
+use chrono::{Local, NaiveDate, NaiveDateTime, Timelike};
 
 use crate::achievements;
-use crate::agenda::{self, Planned, Slot, Upcoming, weekday_name};
+use crate::agenda::{self, Planned, Slot, Upcoming};
 use crate::backup::Backup;
 use crate::cleared::{self, Cleared};
 use crate::config::{Config, Item, PRESETS, clean_subject, shorten};
 use crate::history::{History, Record, format_duration};
 use crate::i18n::{self, Language, pick};
 use crate::icon::{self, Glyph, Look};
-use crate::ipc::{Day, GoalProgress, Request, Snapshot, Tab};
+use crate::ipc::{GoalProgress, Request, Snapshot, Tab};
 use crate::logbook;
+use crate::report::{Period, Report};
 use crate::streak::{Streak, monday_of};
 use crate::system;
 use crate::theme::Watcher;
@@ -78,6 +79,10 @@ pub struct App {
     ticked: Instant,
     /// Até quando os horários do cronograma já foram verificados.
     agenda_checked: NaiveDateTime,
+    /// Último dia visto por `tick`, para dividir um foco à meia-noite.
+    day: NaiveDate,
+    /// O relatório aberto na janela: período e quantos atrás.
+    report: (Period, u32),
     /// Último ícone desenhado, reaproveitado enquanto nada muda.
     drawn: RefCell<Option<(Look, Vec<Icon>)>>,
 }
@@ -99,6 +104,8 @@ impl App {
             theme: Watcher::new(true),
             ticked: Instant::now(),
             agenda_checked: Local::now().naive_local(),
+            day: Local::now().date_naive(),
+            report: (Period::Week, 0),
             drawn: RefCell::new(None),
         };
         if app.config_path.exists() {
@@ -119,16 +126,52 @@ impl App {
             self.timer.discount(gap);
         }
         self.theme.refresh();
+        let local = Local::now().naive_local();
+        self.split_at_midnight(now, local.date());
         if self.timer.is_finished(now) {
             self.finish_phase(now);
         }
         if self.modified_time() != self.config_modified {
             self.reload_config();
         }
-        let local = Local::now().naive_local();
+        self.track_focus(now, local);
         self.remind_streak(local);
         self.remind_agenda(local);
         self.follow_agenda();
+    }
+
+    /// O estudo feito antes da meia-noite pertence ao dia que acabou.
+    fn split_at_midnight(&mut self, now: Instant, today: NaiveDate) {
+        let day = std::mem::replace(&mut self.day, today);
+        if today > day
+            && self.pending(now) >= MIN_PARTIAL
+            && let Some(end) = day.and_hms_opt(23, 59, 59)
+        {
+            self.credit(now, end, false);
+        }
+    }
+
+    /// Mantém os totais e a cópia em disco em dia com o foco em andamento.
+    fn track_focus(&mut self, now: Instant, local: NaiveDateTime) {
+        let pending = self.pending(now);
+        let record = (pending >= MIN_PARTIAL).then(|| Record {
+            end: local,
+            seconds: pending.as_secs(),
+            completed: false,
+            subject: self.config.materia_atual.clone(),
+        });
+        // Uma falha de gravação já foi avisada: aqui só tenta de novo, sem
+        // repetir o aviso.
+        let _ = self.history.retry();
+        if let Err(e) = self.history.set_pending(record) {
+            log::warn!(
+                "{}",
+                tf!(
+                    "Não consegui guardar o foco em andamento: {e}",
+                    "Could not save the focus in progress: {e}"
+                )
+            );
+        }
     }
 
     /// Avisa quando começa um horário do cronograma.
@@ -230,7 +273,10 @@ impl App {
             Cmd::ImportFrom(path) => self.import(&path),
             // Tratados no laço principal.
             Cmd::OpenWindow(_) | Cmd::ShowWindow | Cmd::Refresh => {}
-            Cmd::Quit => self.credit_partial(Instant::now()),
+            Cmd::Quit => {
+                self.credit_partial(Instant::now());
+                let _ = self.history.retry();
+            }
         }
     }
 
@@ -307,6 +353,12 @@ impl App {
                 }
                 self.save_config();
             }
+            Request::ChangeSlot(change) => {
+                let (old, new) = *change;
+                if self.config.change_slot(&old, new) {
+                    self.save_config();
+                }
+            }
             Request::ClearAgenda(monthly) => self.clear_agenda(monthly),
             Request::RestoreAgenda(when) => {
                 if cleared::restore(&mut self.cleared, &mut self.config, when) {
@@ -319,6 +371,7 @@ impl App {
             }
             Request::SetConfig(config) => self.set_options(*config),
             Request::SetAutostart(on) => set_autostart(on),
+            Request::ShowReport(period, back) => self.report = (period, back),
             Request::OpenHistory => self.open_history(),
             Request::OpenLog => system::open(&logbook::path()),
             Request::Export => {
@@ -362,14 +415,8 @@ impl App {
         let today = Local::now().date_naive();
         let week = self.history.last_7_days(today);
         let today_summary = self.history.summary(today, today);
-        let days = (0..7).rev().map(|n| {
-            let date = today - Days::new(n);
-            Day {
-                weekday: weekday_name(date.weekday().num_days_from_monday() as usize).into(),
-                date: date.format("%d/%m").to_string(),
-                seconds: self.history.summary(date, date).seconds,
-            }
-        });
+        let this_week = self.history.summary(monday_of(today), today);
+        let (period, back) = self.report;
         Snapshot {
             phase: self.timer.phase(),
             running: self.timer.is_running(),
@@ -382,11 +429,12 @@ impl App {
             autostart: system::autostart_enabled(),
             today_seconds: today_summary.seconds,
             today_pomodoros: today_summary.pomodoros,
-            today_subjects: today_summary.by_subject,
-            week_seconds: week.seconds,
-            week_pomodoros: week.pomodoros,
+            today_subjects: self.history.finished(today).by_subject,
+            week_seconds: this_week.seconds,
+            week_pomodoros: this_week.pomodoros,
             week_subjects: week.by_subject,
-            days: days.collect(),
+            focus_seconds: self.history.pending_seconds(),
+            report: Report::new(&self.history, &self.config, period, back, today),
             streak: self.history.streak(today),
             mastery: self.history.all_subjects(),
             goals: self.goals(),
@@ -412,6 +460,8 @@ impl App {
             let today = Local::now().date_naive();
             let first_today = !self.history.streak(today).done_today;
             let subject = self.config.materia_atual.clone();
+            // Os totais de antes não podem incluir este foco.
+            self.history.drop_pending();
             let studied = |app: &Self| {
                 let all = app.history.all_subjects();
                 (
@@ -420,7 +470,7 @@ impl App {
                 )
             };
             let before = studied(self);
-            self.credit(now, true);
+            self.credit(now, Local::now().naive_local(), true);
             let after = studied(self);
             achieved = achievements::news(&subject, (before.0, after.0), (before.1, after.1));
             extended = first_today.then(|| self.history.streak(today));
@@ -493,7 +543,13 @@ impl App {
     }
 
     fn skip(&mut self) {
-        self.credit_partial(Instant::now());
+        let now = Instant::now();
+        // Terminou entre duas verificações: a etapa está completa, não pulada.
+        if self.timer.is_finished(now) {
+            self.finish_phase(now);
+            return;
+        }
+        self.credit_partial(now);
         self.timer.skip();
         self.new_stage();
     }
@@ -513,16 +569,23 @@ impl App {
 
     /// Registra um foco interrompido, se tiver durado o suficiente.
     fn credit_partial(&mut self, now: Instant) {
-        let pending = self.timer.elapsed(now).saturating_sub(self.credited);
-        if self.timer.phase() == Phase::Focus && pending >= MIN_PARTIAL {
-            self.credit(now, false);
+        if self.pending(now) >= MIN_PARTIAL {
+            self.credit(now, Local::now().naive_local(), false);
         }
     }
 
-    fn credit(&mut self, now: Instant, completed: bool) {
+    /// Estudo do foco atual que ainda não foi para o histórico.
+    fn pending(&self, now: Instant) -> Duration {
+        if self.timer.phase() != Phase::Focus {
+            return Duration::ZERO;
+        }
+        self.timer.elapsed(now).saturating_sub(self.credited)
+    }
+
+    fn credit(&mut self, now: Instant, end: NaiveDateTime, completed: bool) {
         let elapsed = self.timer.elapsed(now);
         let record = Record {
-            end: Local::now().naive_local(),
+            end,
             seconds: elapsed.saturating_sub(self.credited).as_secs(),
             completed,
             subject: self.config.materia_atual.clone(),
@@ -797,9 +860,12 @@ impl App {
     fn day_plan(&self) -> (Vec<Planned>, u32) {
         let now = Local::now();
         let today = now.date_naive();
-        let studied = self.history.summary(today, today).by_subject;
-        let plan = agenda::plan(self.config.agenda(), today, &studied);
-        (plan, now.hour() * 60 + now.minute())
+        let studied = self.history.finished(today).by_subject;
+        let mut plan = agenda::plan(self.config.agenda(), today, &studied);
+        let minute = now.hour() * 60 + now.minute();
+        let focus = self.history.pending_seconds();
+        agenda::add_focus(&mut plan, minute, &self.config.materia_atual, focus);
+        (plan, minute)
     }
 
     /// O que dizer quando não há horário para seguir hoje.
@@ -1078,7 +1144,7 @@ impl App {
                 t!("Gerenciar matérias…", "Manage subjects…"),
                 "document-edit",
                 |app| {
-                    app.send(Cmd::OpenWindow(Tab::Settings));
+                    app.send(Cmd::OpenWindow(Tab::Subjects));
                 },
             ),
         ]);
@@ -1259,6 +1325,17 @@ impl App {
                     options,
                 }
                 .into(),
+                check(
+                    t!(
+                        "Emendar as etapas sem perguntar",
+                        "Start the next stage automatically"
+                    ),
+                    self.config.iniciar_automaticamente,
+                    |app| {
+                        app.config.iniciar_automaticamente = !app.config.iniciar_automaticamente;
+                        app.save_config();
+                    },
+                ),
             ],
             ..Default::default()
         }
@@ -1267,10 +1344,10 @@ impl App {
 
     fn stats_menu(&self) -> MenuItem<Self> {
         let today = Local::now().date_naive();
-        let week = self.history.last_7_days(today);
+        let week = self.history.summary(monday_of(today), today);
         let mut submenu = vec![info(&tf!(
-            "Últimos 7 dias: {}, {}",
-            "Last 7 days: {}, {}",
+            "Esta semana: {}, {}",
+            "This week: {}, {}",
             format_duration(week.seconds),
             count(week.pomodoros as u64, "pomodoro", "pomodoros")
         ))];
@@ -1292,6 +1369,13 @@ impl App {
         )));
         submenu.push(MenuItem::Separator);
         submenu.push(item(
+            t!("Abrir o Progresso…", "Open Progress…"),
+            "office-chart-bar",
+            |app| {
+                app.send(Cmd::OpenWindow(Tab::Stats));
+            },
+        ));
+        submenu.push(item(
             t!("Abrir histórico (CSV)", "Open history (CSV)"),
             "document-open",
             |app| {
@@ -1311,24 +1395,13 @@ impl App {
         Submenu {
             label: t!("Opções", "Options").into(),
             icon_name: "configure".into(),
-            // Os mesmos interruptores dos Ajustes, na mesma ordem.
+            // Os mesmos interruptores de Ajustes > Geral, na mesma ordem.
             submenu: vec![
                 check(
                     t!("Som ao terminar", "Sound when finished"),
                     self.config.som,
                     |app| {
                         app.config.som = !app.config.som;
-                        app.save_config();
-                    },
-                ),
-                check(
-                    t!(
-                        "Fogo no anel durante o foco",
-                        "Fire on the ring while focusing"
-                    ),
-                    self.config.efeito_fogo,
-                    |app| {
-                        app.config.efeito_fogo = !app.config.efeito_fogo;
                         app.save_config();
                     },
                 ),
@@ -1350,12 +1423,12 @@ impl App {
                 ),
                 check(
                     t!(
-                        "Emendar as etapas sem perguntar",
-                        "Start the next stage automatically"
+                        "Fogo no anel durante o foco",
+                        "Fire on the ring while focusing"
                     ),
-                    self.config.iniciar_automaticamente,
+                    self.config.efeito_fogo,
                     |app| {
-                        app.config.iniciar_automaticamente = !app.config.iniciar_automaticamente;
+                        app.config.efeito_fogo = !app.config.efeito_fogo;
                         app.save_config();
                     },
                 ),
@@ -1616,4 +1689,65 @@ fn escape_markup(text: &str) -> String {
 
 pub fn count(n: u64, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MIN: Duration = Duration::from_secs(60);
+
+    /// Um app com um foco que começou há `elapsed`.
+    fn focusing(name: &str, elapsed: Duration) -> (App, Instant, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("pomodoro-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let history = History::load(&dir.join("historico.csv")).unwrap();
+        let (tx, _) = std::sync::mpsc::channel();
+        let mut app = App::new(dir.join("config.toml"), history, tx);
+        let start = Instant::now();
+        app.timer.start(start);
+        (app, start + elapsed, dir)
+    }
+
+    #[test]
+    fn foco_que_passa_da_meia_noite_conta_nos_dois_dias() {
+        let (mut app, now, dir) = focusing("meia-noite", 10 * MIN);
+        let yesterday = app.day;
+        let today = yesterday.succ_opt().unwrap();
+        app.split_at_midnight(now, today);
+        // O mesmo dia de novo não divide outra vez.
+        app.split_at_midnight(now + MIN, today);
+        app.credit(now + 15 * MIN, today.and_hms_opt(0, 15, 0).unwrap(), true);
+        let records = app.history.records();
+        let parts: Vec<_> = records
+            .iter()
+            .map(|r| (r.end.date(), r.seconds, r.completed))
+            .collect();
+        assert_eq!(parts, [(yesterday, 600, false), (today, 900, true)]);
+        assert_eq!(app.history.streak(today).days, 2);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn foco_em_andamento_entra_nos_totais_uma_vez_so() {
+        let (mut app, now, dir) = focusing("andamento", 10 * MIN);
+        let local = Local::now().naive_local();
+        let today = |app: &App| app.history.summary(local.date(), local.date()).seconds;
+        app.track_focus(now, local);
+        assert_eq!(today(&app), 600);
+        app.track_focus(now + 5 * MIN, local);
+        assert_eq!(today(&app), 900);
+        // A matéria trocada no meio fica com o que já foi estudado dela.
+        app.credit(now + 5 * MIN, local, false);
+        app.config.materia_atual = "Outra".into();
+        app.track_focus(now + 10 * MIN, local);
+        assert_eq!(today(&app), 1200);
+        assert_eq!(app.history.studied("Outra", None), 300);
+        app.credit(now + 15 * MIN, local, true);
+        app.timer.complete();
+        app.track_focus(now + 15 * MIN, local);
+        assert_eq!((today(&app), app.history.records().len()), (1500, 2));
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

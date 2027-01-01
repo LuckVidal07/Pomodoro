@@ -21,6 +21,7 @@ use crate::app::Cmd;
 use crate::cleared::Cleared;
 use crate::config::{Config, Goal};
 use crate::history::format_duration;
+use crate::report::{Period, Report};
 use crate::streak::Streak;
 use crate::system::{self, APP_ID, xdg_dir};
 use crate::timer::Phase;
@@ -34,6 +35,8 @@ pub enum Tab {
     Tips,
     Settings,
     About,
+    /// Os Ajustes, já nas matérias.
+    Subjects,
 }
 
 impl Tab {
@@ -63,7 +66,7 @@ impl Tab {
             Tab::Stats => t!("Progresso", "Progress"),
             Tab::Achievements => t!("Conquistas", "Achievements"),
             Tab::Tips => t!("Dicas", "Tips"),
-            Tab::Settings => t!("Ajustes", "Settings"),
+            Tab::Settings | Tab::Subjects => t!("Ajustes", "Settings"),
             Tab::About => t!("Sobre e apoiar", "About and support"),
         }
     }
@@ -78,11 +81,13 @@ impl Tab {
             Tab::Tips => "dicas",
             Tab::Settings => "ajustes",
             Tab::About => "sobre",
+            Tab::Subjects => "materias",
         }
     }
 
     pub fn from_arg(arg: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|t| t.arg() == arg)
+        let tabs = Self::ALL.into_iter().chain([Tab::Subjects]);
+        tabs.into_iter().find(|t| t.arg() == arg)
     }
 }
 
@@ -121,6 +126,8 @@ pub enum Request {
     /// Entram as que cabem no cronograma delas, semanal ou mensal.
     AddSlots(Vec<Slot>),
     RemoveSlots(Vec<Slot>),
+    /// Troca a primeira sessão pela segunda, se ela couber.
+    ChangeSlot(Box<(Slot, Slot)>),
     /// Esvazia o cronograma mensal ou, se falso, o semanal, e guarda uma cópia.
     ClearAgenda(bool),
     /// Devolve a cópia feita nesse instante.
@@ -130,6 +137,8 @@ pub enum Request {
     SetConfig(Box<Config>),
     SetAutostart(bool),
     OpenHistory,
+    /// O relatório a mostrar: período e quantos atrás.
+    ShowReport(Period, u32),
     OpenLog,
     /// Os dois perguntam o arquivo antes.
     Export,
@@ -143,13 +152,6 @@ pub enum Event {
     /// Muda de aba, a pedido da bandeja.
     Show(Tab),
     Close,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Day {
-    pub weekday: String,
-    pub date: String,
-    pub seconds: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -196,14 +198,19 @@ pub struct Snapshot {
     pub config: Config,
     pub config_valid: bool,
     pub autostart: bool,
+    /// Com o foco em andamento, como os outros totais.
     pub today_seconds: u64,
     pub today_pomodoros: usize,
+    /// Sem o foco em andamento, para a agenda não pular de sessão no meio dele.
     pub today_subjects: Vec<(String, u64)>,
+    /// O foco em andamento, da matéria atual.
+    pub focus_seconds: u64,
+    /// Semana atual, desde segunda-feira.
     pub week_seconds: u64,
     pub week_pomodoros: usize,
+    /// Últimos 7 dias.
     pub week_subjects: Vec<(String, u64)>,
-    /// Últimos 7 dias, do mais antigo até hoje.
-    pub days: Vec<Day>,
+    pub report: Report,
     pub streak: Streak,
     /// Segundos de cada matéria em todo o histórico, da maior para a menor.
     pub mastery: Vec<(String, u64)>,

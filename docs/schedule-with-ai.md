@@ -13,7 +13,7 @@ Claude, ChatGPT or Gemini for a plan and import the answer in one go.
    Fridays" or "start earlier on Saturday".
 4. Save only the code, from the first `{` to the last `}`, in a file named
    `schedule.json`.
-5. In the app, open **Settings > Backup > Import** and choose the file.
+5. In the app, open **Settings > Data > Backup > Import** and choose the file.
 6. In **Schedule**, open **Monthly** (or **Weekly**) and click **Use this one**, if the
    button is there.
 7. In the **Timer**, turn on **Follow schedule**. The subject now changes by itself at
@@ -107,4 +107,4 @@ not overlap and that the JSON is valid.
 | "Could not import" | The file has text besides the JSON, or an invalid value. Show the message to the AI and ask for a fix |
 | Sessions are missing | They overlapped another time slot. Ask the AI to keep the times apart |
 | The Timer does not show the plan | Click **Use this one** in the imported schedule and turn on **Follow schedule** |
-| You want to start over | **Settings > Clear schedule**. A copy is kept so you can restore it |
+| You want to start over | **Settings > Data > Clear schedule**. A copy is kept so you can restore it |

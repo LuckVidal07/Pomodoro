@@ -5,6 +5,7 @@ mod about;
 mod achievements;
 mod agenda;
 mod checklist;
+mod report;
 mod tips;
 
 use std::cell::Cell;
@@ -31,6 +32,7 @@ use crate::history::format_duration;
 use crate::i18n::{self, Language, pick};
 use crate::ipc::{Connection, Event, GoalProgress, Request, Snapshot, Tab};
 use crate::mascot::{ICE, Mood, paint_flame, paint_mascot, paint_snowflake};
+use crate::report::Period;
 use crate::streak::{DayStatus, FREEZE_EVERY, MAX_FREEZES, Streak};
 use crate::system::{self, APP_ID, APP_NAME};
 use crate::theme::{Rgb, Theme, Watcher, mix};
@@ -175,7 +177,38 @@ pub fn run(mut connection: Connection, mut tab: Tab) -> Result<(), Box<dyn Error
     Ok(())
 }
 
+/// As seções da aba Ajustes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Section {
+    Pace,
+    Subjects,
+    General,
+    Data,
+}
+
+impl Section {
+    const ALL: [Section; 4] = [Self::Pace, Self::Subjects, Self::General, Self::Data];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Pace => t!("Ritmo", "Pace"),
+            Self::Subjects => t!("Matérias", "Subjects"),
+            Self::General => t!("Geral", "General"),
+            Self::Data => t!("Dados", "Data"),
+        }
+    }
+}
+
 struct Window {
+    section: Section,
+    /// Matéria aberta nos Ajustes.
+    open_subject: Option<String>,
+    /// Mostra as medalhas, e não a maestria.
+    medals: bool,
+    /// Mostra os relatórios, e não o resumo.
+    reports: bool,
+    /// Assunto aberto nas Dicas.
+    open_tips: Option<usize>,
     state: Snapshot,
     received: Instant,
     updates: Receiver<Snapshot>,
@@ -206,6 +239,16 @@ struct Window {
 }
 
 impl Window {
+    /// Muda de aba a pedido de fora: pela bandeja ou ao abrir a janela.
+    fn show(&mut self, tab: Tab) {
+        if tab == Tab::Subjects {
+            self.tab = Tab::Settings;
+            self.section = Section::Subjects;
+        } else {
+            self.tab = tab;
+        }
+    }
+
     fn new(
         state: Snapshot,
         updates: Receiver<Snapshot>,
@@ -214,6 +257,15 @@ impl Window {
     ) -> Self {
         let today = weekday();
         Self {
+            section: if tab == Tab::Subjects {
+                Section::Subjects
+            } else {
+                Section::Pace
+            },
+            open_subject: None,
+            medals: false,
+            reports: false,
+            open_tips: None,
             today,
             clearing_agenda: None,
             slot: agenda::Draft::new(today, state.config.agenda_mensal),
@@ -224,7 +276,11 @@ impl Window {
             updates,
             tabs: channel().1,
             send,
-            tab,
+            tab: if tab == Tab::Subjects {
+                Tab::Settings
+            } else {
+                tab
+            },
             new_subject: String::new(),
             added: None,
             new_group: String::new(),
@@ -238,7 +294,7 @@ impl Window {
     fn receive(&mut self, ctx: &Context) {
         use std::sync::mpsc::TryRecvError;
         if let Some(tab) = self.tabs.try_iter().last() {
-            self.tab = tab;
+            self.show(tab);
         }
         loop {
             match self.updates.try_recv() {
@@ -322,7 +378,7 @@ impl Window {
                     Tab::Stats => self.stats_tab(ui),
                     Tab::Achievements => self.achievements_tab(ui),
                     Tab::Tips => self.tips_tab(ui),
-                    Tab::Settings => self.settings_tab(ui),
+                    Tab::Settings | Tab::Subjects => self.settings_tab(ui),
                     Tab::About => self.about_tab(ui),
                 }
             });
@@ -411,40 +467,54 @@ impl Window {
         ui.vertical_centered(|ui| {
             self.follow_switch(ui);
             ui.add_space(2.0);
-            if self.state.config.seguir_agenda {
-                ui.spacing_mut().item_spacing.y = 4.0;
-                self.followed_slot(ui);
-            } else {
-                // Com grupos, o filtro fica ao lado da matéria.
-                let filter = !self.state.config.grupos.is_empty();
-                let width = PICKER_WIDTH + if filter { FILTER_WIDTH + 8.0 } else { 0.0 };
-                ui.horizontal(|ui| {
-                    ui.add_space((ui.available_width() - width) / 2.0);
-                    if let Some(group) = group_filter(ui, &self.state.config, FILTER_WIDTH) {
-                        // Volta à última matéria daquele grupo.
-                        let config = &self.state.config;
-                        let last = config.last_of(&group).cloned();
-                        let last = last.filter(|s| *s != config.materia_atual);
-                        (self.send)(Request::FilterGroup(group));
-                        if let Some(subject) = last {
-                            (self.send)(Request::SelectSubject(subject));
-                        }
-                    }
-                    self.subject_picker(ui);
-                });
-            }
-            if !self.nothing_to_follow() {
-                self.subject_links(ui);
-                self.current_note(ui);
-            }
+            // A matéria e o que há para estudar nela, à parte do relógio.
+            card(ui, |ui| {
+                ui.vertical_centered(|ui| self.current_subject(ui));
+            });
             // O anel usa o que sobra depois dos controles.
-            let size = (ui.available_height() - 205.0).clamp(130.0, 320.0);
+            let size = (ui.available_height() - 192.0).clamp(130.0, 320.0);
             ui.add_space(6.0);
             self.ring(ui, size);
             ui.add_space(16.0);
             self.controls(ui);
         });
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| self.today(ui));
+    }
+
+    fn current_subject(&mut self, ui: &mut Ui) {
+        if self.state.config.seguir_agenda {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            self.followed_slot(ui);
+        } else {
+            // Com grupos, o filtro fica ao lado da matéria.
+            let filter = !self.state.config.grupos.is_empty();
+            let width = PICKER_WIDTH + if filter { FILTER_WIDTH + 8.0 } else { 0.0 };
+            field_row(ui, |ui| {
+                ui.add_space((ui.available_width() - width) / 2.0);
+                if let Some(group) = group_filter(ui, &self.state.config, FILTER_WIDTH) {
+                    // Volta à última matéria daquele grupo.
+                    let config = &self.state.config;
+                    let last = config.last_of(&group).cloned();
+                    let last = last.filter(|s| *s != config.materia_atual);
+                    (self.send)(Request::FilterGroup(group));
+                    if let Some(subject) = last {
+                        (self.send)(Request::SelectSubject(subject));
+                    }
+                }
+                self.subject_picker(ui);
+            });
+        }
+        if !self.nothing_to_follow() {
+            self.current_note(ui);
+            self.subject_links(ui);
+        }
+    }
+
+    /// Abre a matéria nos Ajustes.
+    fn open_settings_of(&mut self, subject: String) {
+        self.tab = Tab::Settings;
+        self.section = Section::Subjects;
+        self.open_subject = Some(subject);
     }
 
     /// Escolha entre uma matéria qualquer e a que a agenda pedir.
@@ -523,6 +593,7 @@ impl Window {
             let galley = ui.painter().layout_no_wrap(text, font, pal().muted);
             galley.size().x
         };
+        let mut open = false;
         let gap = 16.0;
         let width = measure(config.checklist_title(subject))
             + 2.0 * ui.spacing().button_padding.x
@@ -533,14 +604,15 @@ impl Window {
             if let Some(goal) = goal {
                 let text = RichText::new(goal).size(14.0).color(pal().muted);
                 let link = Button::new(text).frame(false).min_size(vec2(0.0, 28.0));
-                if hand(ui.add(link)).clicked() {
-                    self.tab = Tab::Settings;
-                }
+                open = hand(ui.add(link)).clicked();
             }
             if let Some(request) = checklist::button(ui, config, subject, &mut self.new_item) {
                 (self.send)(request);
             }
         });
+        if open {
+            self.open_settings_of(subject.clone());
+        }
     }
 
     /// O que estudar na matéria escolhida, se o usuário escreveu algo.
@@ -555,7 +627,7 @@ impl Window {
             return;
         };
         // Até três linhas, se o anel e os botões continuam cabendo.
-        let rows = (ui.available_height() - 360.0) / 19.0;
+        let rows = (ui.available_height() - 400.0) / 19.0;
         let mut job = LayoutJob::simple(
             note.split_whitespace().collect::<Vec<_>>().join(" "),
             FontId::proportional(14.0),
@@ -573,8 +645,9 @@ impl Window {
                 self.tab = Tab::Agenda;
                 return;
             }
+            let subject = subject.clone();
             self.note = Some((subject.clone(), note.into()));
-            self.tab = Tab::Settings;
+            self.open_settings_of(subject);
         }
     }
 
@@ -615,15 +688,30 @@ impl Window {
             ui.ctx().request_repaint_after(Duration::from_millis(33));
         }
 
-        let label = match self.state.phase {
-            phase if paused => tf!("{} (pausado)", "{} (paused)", phase.label()),
-            phase => phase.label().into(),
+        // Maior tamanho de letra com que o texto cabe dentro do anel.
+        let fit = |offset: f32, text: &str, font: FontId| {
+            let galley = painter.layout_no_wrap(text.into(), font.clone(), pal().text);
+            let y = offset.abs() * size + galley.size().y / 2.0;
+            let inside = radius - 12.0;
+            let room = 2.0 * (inside * inside - y * y).max(0.0).sqrt();
+            FontId::new(font.size * (room / galley.size().x).min(1.0), font.family)
         };
+        let phase = self.state.phase.label();
+        let small = FontId::proportional(16.0);
+        let mut label = if paused {
+            tf!("{phase} (pausado)", "{phase} (paused)")
+        } else {
+            phase.into()
+        };
+        if paused && fit(-0.2, &label, small.clone()).size < 13.0 {
+            label = t!("Pausado", "Paused").into();
+        }
         let text = |offset: f32, text: String, font: FontId, color| {
             let pos = center + vec2(0.0, offset * size);
+            let font = fit(offset, &text, font);
             painter.text(pos, Align2::CENTER_CENTER, text, font, color);
         };
-        text(-0.2, label, FontId::proportional(16.0), pal().muted);
+        text(-0.2, label, small, pal().muted);
         text(0.0, clock(remaining), bold(size * 0.22), pal().text);
 
         // Uma bolinha por foco do ciclo; as cheias já foram concluídas.
@@ -726,8 +814,17 @@ impl Window {
     // --- Estatísticas ---
 
     fn stats_tab(&mut self, ui: &mut Ui) {
-        let s = &self.state;
         ScrollArea::vertical().id_salt("stats_tab").show(ui, |ui| {
+            let names = [t!("Resumo", "Overview"), t!("Relatórios", "Reports")];
+            if let Some(i) = segments(ui, &names, usize::from(self.reports)) {
+                self.reports = i == 1;
+            }
+            ui.add_space(8.0);
+            if self.reports {
+                self.reports(ui);
+                return;
+            }
+            let s = &self.state;
             card(ui, |ui| streak_card(ui, &s.streak, self.mood()));
             ui.add_space(8.0);
             ui.columns(3, |columns| {
@@ -738,7 +835,7 @@ impl Window {
                         pomodoros(s.today_pomodoros),
                     ),
                     (
-                        t!("7 dias", "7 days"),
+                        t!("Esta semana", "This week"),
                         format_duration(s.week_seconds),
                         pomodoros(s.week_pomodoros),
                     ),
@@ -761,68 +858,27 @@ impl Window {
                 card(ui, |ui| goals_card(ui, &s.goals));
                 ui.add_space(8.0);
             }
-            card(ui, |ui| {
-                heading(ui, t!("Foco por dia", "Focus per day"));
-                ui.add_space(8.0);
-                self.week_chart(ui);
-            });
-            ui.add_space(8.0);
-            if s.config.grupos.iter().any(|g| !g.materias.is_empty()) {
-                card(ui, |ui| groups_card(ui, s));
-                ui.add_space(8.0);
-            }
-            card(ui, |ui| {
-                heading(
-                    ui,
-                    t!("Matérias nos últimos 7 dias", "Subjects in the last 7 days"),
-                );
-                let max = s.week_subjects.first().map_or(1, |(_, secs)| *secs).max(1);
-                if s.week_subjects.is_empty() {
-                    ui.label(
-                        RichText::new(t!(
-                            "Seu primeiro foco aparece aqui quando terminar.",
-                            "Your first focus shows up here when it ends."
-                        ))
-                        .color(pal().muted),
-                    );
-                }
-                for (name, seconds) in &s.week_subjects {
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.label(RichText::new(format_duration(*seconds)).color(pal().muted));
-                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                ui.add(egui::Label::new(name).truncate());
-                            });
-                        });
-                    });
-                    bar(ui, *seconds as f32 / max as f32);
-                }
-            });
-            ui.add_space(12.0);
-            let button = Button::new(t!(
-                "Abrir histórico completo (CSV)",
-                "Open full history (CSV)"
-            ))
-            .corner_radius(BUTTON_RADIUS)
-            .min_size(vec2(0.0, 34.0));
-            if hand(ui.add(button)).clicked() {
-                (self.send)(Request::OpenHistory);
-            }
         });
     }
 
-    fn week_chart(&self, ui: &mut Ui) {
+    /// O tempo de cada dia ou mês do relatório.
+    fn chart(&self, ui: &mut Ui) {
         const HEIGHT: f32 = 150.0;
         const LABELS: f32 = 22.0;
         const TOP: f32 = 18.0;
-        let days = &self.state.days;
+        let days = &self.state.report.bars;
+        let yearly = self.state.report.period == Period::Year;
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
         let plot = Rect::from_min_max(
             pos2(rect.left(), rect.top() + TOP),
             pos2(rect.right(), rect.bottom() - LABELS),
         );
-        let goal = u64::from(self.state.config.meta_diaria_min) * 60;
+        // A meta é de um dia e não serve para meses.
+        let goal = if yearly {
+            0
+        } else {
+            u64::from(self.state.config.meta_diaria_min) * 60
+        };
         let longest = days.iter().map(|d| d.seconds).max().unwrap_or(0);
         let max = longest.max(goal).max(60) as f32;
         let y = |seconds: u64| plot.bottom() - seconds as f32 / max * plot.height();
@@ -835,9 +891,8 @@ impl Window {
                 vec2(slot, HEIGHT),
             );
             let hover = ui.interact(column, ui.id().with((t!("dia", "day"), i)), Sense::hover());
-            let is_today = i + 1 == days.len();
             if day.seconds > 0 {
-                let width = (slot * 0.5).min(24.0);
+                let width = (slot * 0.6).min(24.0);
                 let bar = Rect::from_x_y_ranges(
                     column.center().x - width / 2.0..=column.center().x + width / 2.0,
                     y(day.seconds).min(plot.bottom() - 2.0)..=plot.bottom(),
@@ -858,20 +913,11 @@ impl Window {
             painter.text(
                 pos2(column.center().x, rect.bottom()),
                 Align2::CENTER_BOTTOM,
-                if is_today {
-                    t!("hoje", "today")
-                } else {
-                    &day.weekday
-                },
+                &day.label,
                 FontId::proportional(13.0),
-                if is_today { pal().text } else { pal().muted },
+                if day.current { pal().text } else { pal().muted },
             );
-            hover.on_hover_text(format!(
-                "{}, {}: {}",
-                day.weekday,
-                day.date,
-                format_duration(day.seconds)
-            ));
+            hover.on_hover_text(format!("{}: {}", day.name, format_duration(day.seconds)));
         }
         painter.hline(
             plot.x_range(),
@@ -910,19 +956,35 @@ impl Window {
                 });
                 ui.add_space(8.0);
             }
-            card(ui, |ui| self.language(ui));
+            let names = Section::ALL.map(Section::label);
+            if let Some(i) = segments(ui, &names, self.section as usize) {
+                self.section = Section::ALL[i];
+            }
             ui.add_space(8.0);
-            card(ui, |ui| self.rhythm_settings(ui));
-            ui.add_space(8.0);
-            card(ui, |ui| self.toggles(ui));
-            ui.add_space(8.0);
-            card(ui, |ui| self.subject_settings(ui));
-            ui.add_space(8.0);
-            card(ui, |ui| self.group_settings(ui));
-            ui.add_space(8.0);
-            card(ui, |ui| self.agenda_settings(ui));
-            ui.add_space(8.0);
-            card(ui, |ui| self.backup_settings(ui));
+            match self.section {
+                Section::Pace => {
+                    card(ui, |ui| self.rhythm_settings(ui));
+                    ui.add_space(8.0);
+                    card(ui, |ui| self.daily_goal(ui));
+                }
+                Section::Subjects => {
+                    card(ui, |ui| self.subject_settings(ui));
+                    ui.add_space(8.0);
+                    card(ui, |ui| self.group_settings(ui));
+                }
+                Section::General => {
+                    card(ui, |ui| self.language(ui));
+                    ui.add_space(8.0);
+                    card(ui, |ui| self.notices(ui));
+                    ui.add_space(8.0);
+                    card(ui, |ui| self.app_settings(ui));
+                }
+                Section::Data => {
+                    card(ui, |ui| self.backup_settings(ui));
+                    ui.add_space(8.0);
+                    card(ui, |ui| self.agenda_settings(ui));
+                }
+            }
         });
         // Espera soltar o mouse ou terminar de digitar antes de enviar.
         let editing = ui.input(|i| i.pointer.any_down()) || ui.ctx().wants_keyboard_input();
@@ -934,7 +996,7 @@ impl Window {
     }
 
     fn rhythm_settings(&mut self, ui: &mut Ui) {
-        heading(ui, t!("Ritmo", "Pace"));
+        heading(ui, t!("Duração das etapas", "Stage lengths"));
         let d = &mut self.draft;
         ui.horizontal_wrapped(|ui| {
             let custom = (("Personalizado", "Custom"), d.custom_pace());
@@ -985,13 +1047,13 @@ impl Window {
             1..=20,
             "",
         );
-        stepper(
+        switch(
             ui,
-            t!("Meta diária (0 desativa)", "Daily goal (0 turns it off)"),
-            &mut d.meta_diaria_min,
-            15,
-            0..=1440,
-            " min",
+            &mut d.iniciar_automaticamente,
+            t!(
+                "Emendar as etapas sem perguntar",
+                "Start the next stage automatically"
+            ),
         );
         if !self.state.fresh {
             let note = t!(
@@ -1000,6 +1062,18 @@ impl Window {
             );
             ui.label(RichText::new(note).size(13.0).color(pal().muted));
         }
+    }
+
+    fn daily_goal(&mut self, ui: &mut Ui) {
+        heading(ui, t!("Meta do dia", "Goal per day"));
+        stepper(
+            ui,
+            t!("Meta diária (0 desativa)", "Daily goal (0 turns it off)"),
+            &mut self.draft.meta_diaria_min,
+            15,
+            0..=1440,
+            " min",
+        );
     }
 
     fn language(&mut self, ui: &mut Ui) {
@@ -1023,19 +1097,12 @@ impl Window {
         });
     }
 
-    fn toggles(&mut self, ui: &mut Ui) {
+    fn notices(&mut self, ui: &mut Ui) {
+        heading(ui, t!("Som e avisos", "Sound and reminders"));
         switch(
             ui,
             &mut self.draft.som,
             t!("Som ao terminar", "Sound when finished"),
-        );
-        switch(
-            ui,
-            &mut self.draft.efeito_fogo,
-            t!(
-                "Fogo no anel durante o foco",
-                "Fire on the ring while focusing"
-            ),
         );
         switch(
             ui,
@@ -1047,12 +1114,16 @@ impl Window {
             &mut self.draft.aviso_agenda,
             t!("Avisar nos horários da agenda", "Notify at scheduled times"),
         );
+    }
+
+    fn app_settings(&mut self, ui: &mut Ui) {
+        heading(ui, t!("Aplicativo", "App"));
         switch(
             ui,
-            &mut self.draft.iniciar_automaticamente,
+            &mut self.draft.efeito_fogo,
             t!(
-                "Emendar as etapas sem perguntar",
-                "Start the next stage automatically"
+                "Fogo no anel durante o foco",
+                "Fire on the ring while focusing"
             ),
         );
         let mut autostart = self.state.autostart;
@@ -1089,7 +1160,7 @@ impl Window {
     }
 
     fn subject_settings(&mut self, ui: &mut Ui) {
-        heading(ui, t!("Matérias", "Subjects"));
+        heading(ui, t!("Suas matérias", "Your subjects"));
         if let Some(name) = add_field(ui, &mut self.new_subject, t!("Nova matéria", "New subject"))
         {
             self.added = Some(crate::config::clean_subject(&name));
@@ -1109,98 +1180,111 @@ impl Window {
             ui.add(egui::Label::new(text).truncate());
         }
         let note = t!(
-            "Clique em \"definir\" ou arraste para escolher as horas a estudar de cada matéria. Zero remove a meta.",
-            "Click \"set\" or drag to choose how many hours to study each subject. Zero removes the goal."
+            "Clique em uma matéria para definir as horas, a descrição e o checklist.",
+            "Click a subject to set its hours, description and checklist."
         );
         ui.label(RichText::new(note).size(13.0).color(pal().muted));
         if let Some(group) = group_filter(ui, &self.state.config, ui.available_width()) {
             (self.send)(Request::FilterGroup(group));
         }
-        let subjects = &self.state.config.materias;
-        let filter = self.state.config.filtro_grupo.as_str();
+        // Uma cópia: os blocos mudam o que está aberto enquanto a leem.
+        let config = self.state.config.clone();
+        let subjects = &config.materias;
+        let filter = config.filtro_grupo.as_str();
         for subject in subjects {
-            let group = self.state.config.group_of(subject);
+            let group = config.group_of(subject);
             if !filter.is_empty() && group != Some(filter) {
                 continue;
             }
-            let note = self.state.config.note_of(subject);
-            let sum = self.state.config.checklist_hours(subject);
-            ui.horizontal(|ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let button = Button::new(
-                        RichText::new(t!("Remover", "Remove"))
-                            .size(13.0)
-                            .color(pal().muted),
-                    )
-                    .min_size(vec2(0.0, 30.0));
-                    let button = ui.add_enabled(subjects.len() > 1, button.frame(false));
-                    if hand(button)
-                        .on_hover_text(t!(
-                            "O histórico desta matéria é mantido",
-                            "This subject's history is kept"
-                        ))
-                        .clicked()
-                    {
-                        (self.send)(Request::RemoveSubject(subject.clone()));
-                    }
-                    if let Some(goal) = goal_editor(ui, subject, self.goal_of(subject), sum) {
-                        (self.send)(Request::SetGoal(goal));
-                    }
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        ui.add(egui::Label::new(subject).truncate());
+            let note = config.note_of(subject);
+            let sum = config.checklist_hours(subject);
+            let unfolded = self.open_subject.as_ref() == Some(subject);
+            block(ui, |ui| {
+                let mut about = Vec::new();
+                about.push(match self.goal_of(subject) {
+                    Some(g) => format!("{}h {}", g.goal.horas, g.period()),
+                    None => t!("Sem meta de horas", "No hours set").into(),
+                });
+                if !config.checklist_of(subject).is_empty() {
+                    about.push(config.checklist_title(subject));
+                }
+                about.extend(group.filter(|_| filter.is_empty()).map(str::to_owned));
+                if fold(ui, unfolded, subject, &about.join(" · ")) {
+                    self.open_subject = (!unfolded).then(|| subject.clone());
+                    self.note = None;
+                    self.checklist = None;
+                }
+                if !unfolded {
+                    return;
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if let Some(goal) = goal_editor(ui, subject, self.goal_of(subject), sum) {
+                            (self.send)(Request::SetGoal(goal));
+                        }
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.label(t!("Horas para estudar", "Hours to study"));
+                        });
                     });
                 });
-            });
-            if let Some((_, text)) = self.note.as_mut().filter(|(s, _)| s == subject) {
-                match note_editor(ui, text) {
-                    None => {}
-                    Some(save) => {
-                        if save {
-                            (self.send)(Request::SetNote(subject.clone(), text.clone()));
+                if let Some((_, text)) = self.note.as_mut().filter(|(s, _)| s == subject) {
+                    match note_editor(ui, text) {
+                        None => {}
+                        Some(save) => {
+                            if save {
+                                (self.send)(Request::SetNote(subject.clone(), text.clone()));
+                            }
+                            self.note = None;
                         }
-                        self.note = None;
                     }
+                    return;
                 }
-                continue;
-            }
-            let open = self.checklist.as_ref() == Some(subject);
-            ui.horizontal(|ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let text = RichText::new(self.state.config.checklist_title(subject));
-                    let color = if open { pal().accent } else { pal().muted };
-                    let button = Button::new(text.size(13.0).color(color)).frame(false);
-                    if hand(ui.add(button)).clicked() {
+                let open = self.checklist.as_ref() == Some(subject);
+                if let Some(note) = note {
+                    ui.add(egui::Label::new(RichText::new(note).size(13.0)).wrap());
+                }
+                field_row(ui, |ui| {
+                    let text = if note.is_some() {
+                        t!("Alterar descrição", "Edit description")
+                    } else {
+                        t!("Adicionar descrição", "Add description")
+                    };
+                    let button = |text| Button::new(text).corner_radius(BUTTON_RADIUS);
+                    if hand(ui.add(button(RichText::new(text).size(13.0)))).clicked() {
+                        self.note = Some((subject.clone(), note.unwrap_or_default().into()));
+                    }
+                    let title = RichText::new(config.checklist_title(subject)).size(13.0);
+                    let title = if open {
+                        title.color(pal().on_accent)
+                    } else {
+                        title
+                    };
+                    let fill = if open { pal().accent } else { pal().raised };
+                    if hand(ui.add(button(title).fill(fill))).clicked() {
                         self.checklist = (!open).then(|| subject.clone());
                         self.new_item.clear();
                     }
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        // Só uma linha: o texto inteiro aparece ao passar o mouse.
-                        let line = note.map(|n| n.split_whitespace().collect::<Vec<_>>().join(" "));
-                        let text = line
-                            .as_deref()
-                            .unwrap_or(t!("Adicionar descrição", "Add description"));
-                        let text = RichText::new(text).size(13.0).color(pal().muted);
-                        let label = egui::Label::new(text)
-                            .truncate()
-                            .show_tooltip_when_elided(note.is_none())
-                            .sense(Sense::click());
-                        let mut response = hand(ui.add(label));
-                        if let Some(note) = note {
-                            response = response.on_hover_text(note);
-                        }
-                        if response.clicked() {
-                            self.note = Some((subject.clone(), note.unwrap_or_default().into()));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let remove = RichText::new(t!("Remover", "Remove")).size(13.0);
+                        let remove = Button::new(remove.color(pal().muted)).frame(false);
+                        let remove = hand(ui.add_enabled(subjects.len() > 1, remove));
+                        let remove = remove.on_hover_text(t!(
+                            "O histórico desta matéria é mantido",
+                            "This subject's history is kept"
+                        ));
+                        if remove.clicked() {
+                            (self.send)(Request::RemoveSubject(subject.clone()));
                         }
                     });
                 });
-            });
-            if open {
-                let new = &mut self.new_item;
-                if let Some(request) = checklist::editor(ui, &self.state.config, subject, new) {
-                    (self.send)(request);
+                if open {
+                    let new = &mut self.new_item;
+                    if let Some(request) = checklist::editor(ui, &config, subject, new) {
+                        (self.send)(request);
+                    }
                 }
-            }
-            ui.add_space(4.0);
+            });
         }
     }
 }
@@ -1226,53 +1310,57 @@ impl Window {
         };
         ui.label(RichText::new(note).size(13.0).color(pal().muted));
         for group in &config.grupos {
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let text = RichText::new(t!("Remover grupo", "Remove group"));
-                    let button = Button::new(text.size(13.0).color(pal().muted)).frame(false);
-                    let button = hand(ui.add(button)).on_hover_text(t!(
-                        "As matérias dele continuam na lista",
-                        "Its subjects stay in the list"
-                    ));
-                    if button.clicked() {
-                        (self.send)(Request::RemoveGroup(group.nome.clone()));
-                    }
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        ui.add(egui::Label::new(RichText::new(&group.nome).strong()).truncate());
+            block(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let text = RichText::new(t!("Remover grupo", "Remove group"));
+                        let button = Button::new(text.size(13.0).color(pal().muted)).frame(false);
+                        let button = hand(ui.add(button)).on_hover_text(t!(
+                            "As matérias dele continuam na lista",
+                            "Its subjects stay in the list"
+                        ));
+                        if button.clicked() {
+                            (self.send)(Request::RemoveGroup(group.nome.clone()));
+                        }
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.add(
+                                egui::Label::new(RichText::new(&group.nome).strong()).truncate(),
+                            );
+                        });
                     });
                 });
-            });
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                // As que já estão em outro grupo não aparecem neste.
-                let mut empty = true;
-                for subject in &config.materias {
-                    let member = group.materias.contains(subject);
-                    if !member && config.group_of(subject).is_some() {
-                        continue;
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                    // As que já estão em outro grupo não aparecem neste.
+                    let mut empty = true;
+                    for subject in &config.materias {
+                        let member = group.materias.contains(subject);
+                        if !member && config.group_of(subject).is_some() {
+                            continue;
+                        }
+                        empty = false;
+                        let p = pal();
+                        let color = if member { p.on_accent } else { p.text };
+                        let button =
+                            Button::selectable(member, RichText::new(subject).color(color))
+                                .fill(if member { p.accent } else { p.raised })
+                                .frame_when_inactive(true)
+                                .truncate()
+                                .corner_radius(BUTTON_RADIUS);
+                        let response = hand(ui.add(button));
+                        if response.clicked() {
+                            let target = (!member).then(|| group.nome.clone());
+                            (self.send)(Request::SetGroup(subject.clone(), target));
+                        }
                     }
-                    empty = false;
-                    let p = pal();
-                    let color = if member { p.on_accent } else { p.text };
-                    let button = Button::selectable(member, RichText::new(subject).color(color))
-                        .fill(if member { p.accent } else { p.raised })
-                        .frame_when_inactive(true)
-                        .truncate()
-                        .corner_radius(BUTTON_RADIUS);
-                    let response = hand(ui.add(button));
-                    if response.clicked() {
-                        let target = (!member).then(|| group.nome.clone());
-                        (self.send)(Request::SetGroup(subject.clone(), target));
+                    if empty {
+                        let text = t!(
+                            "Todas as matérias já estão em outros grupos. Adicione uma nova acima.",
+                            "Every subject is already in another group. Add a new one above."
+                        );
+                        ui.label(RichText::new(text).size(13.0).color(pal().muted));
                     }
-                }
-                if empty {
-                    let text = t!(
-                        "Todas as matérias já estão em outros grupos. Adicione uma nova acima.",
-                        "Every subject is already in another group. Add a new one above."
-                    );
-                    ui.label(RichText::new(text).size(13.0).color(pal().muted));
-                }
+                });
             });
         }
     }
@@ -1280,10 +1368,7 @@ impl Window {
 
 /// Horas somadas das matérias de cada grupo.
 fn groups_card(ui: &mut Ui, s: &Snapshot) {
-    heading(
-        ui,
-        t!("Grupos nos últimos 7 dias", "Groups in the last 7 days"),
-    );
+    heading(ui, t!("Tempo por grupo", "Time per group"));
     let sum = |hours: &[(String, u64)], members: &[String]| -> u64 {
         let of_group = hours.iter().filter(|(name, _)| members.contains(name));
         of_group.map(|(_, seconds)| seconds).sum()
@@ -1291,7 +1376,7 @@ fn groups_card(ui: &mut Ui, s: &Snapshot) {
     let groups = s.config.grupos.iter().filter(|g| !g.materias.is_empty());
     let mut rows: Vec<_> = groups
         .map(|g| {
-            let week = sum(&s.week_subjects, &g.materias);
+            let week = sum(&s.report.subjects, &g.materias);
             (&g.nome, week, sum(&s.mastery, &g.materias))
         })
         .collect();
@@ -1405,6 +1490,80 @@ fn subject_choices(ui: &mut Ui, config: &Config, current: &str) -> Option<String
         }
     }
     chosen
+}
+
+/// Um item dentro de um cartão, em um fundo próprio.
+fn block<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
+    Frame::new()
+        .fill(pal().bg)
+        .corner_radius(BUTTON_RADIUS)
+        .inner_margin(Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            content(ui)
+        })
+        .inner
+}
+
+/// Cabeçalho que abre e fecha o que vem embaixo. Devolve se foi clicado.
+fn fold(ui: &mut Ui, open: bool, title: &str, about: &str) -> bool {
+    let header = ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let (rect, _) = ui.allocate_exact_size(vec2(18.0, 22.0), Sense::hover());
+                // Seta para baixo quando fechado, para cima quando aberto.
+                let tip = if open { -3.0 } else { 3.0 };
+                let points = [(-5.0, -tip), (0.0, tip), (5.0, -tip)];
+                let points = points.map(|(x, y)| rect.center() + vec2(x, y)).to_vec();
+                let line = Stroke::new(1.8_f32, pal().muted);
+                ui.painter().add(Shape::line(points, line));
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    let title = RichText::new(title).font(bold(15.0));
+                    ui.add(egui::Label::new(title).truncate().selectable(false));
+                });
+            });
+        });
+        if !about.is_empty() {
+            let about = RichText::new(about).size(13.0).color(pal().muted);
+            ui.add(egui::Label::new(about).truncate().selectable(false));
+        }
+    });
+    let id = ui.id().with(("dobra", title));
+    let response = hand(ui.interact(header.response.rect, id, Sense::click()));
+    response.widget_info(|| {
+        let name = if open {
+            tf!("Fechar {title}", "Close {title}")
+        } else {
+            tf!("Abrir {title}", "Open {title}")
+        };
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name)
+    });
+    response.clicked()
+}
+
+/// Botões lado a lado, um escolhido. Devolve o que foi clicado.
+fn segments(ui: &mut Ui, names: &[&str], selected: usize) -> Option<usize> {
+    let mut clicked = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let gaps = 4.0 * (names.len() - 1) as f32;
+        let width = (ui.available_width() - gaps) / names.len() as f32;
+        for (i, name) in names.iter().enumerate() {
+            let p = pal();
+            let chosen = i == selected;
+            let color = if chosen { p.on_accent } else { p.text };
+            let button = Button::selectable(chosen, RichText::new(*name).color(color))
+                .fill(if chosen { p.accent } else { p.raised })
+                .frame_when_inactive(true)
+                .corner_radius(BUTTON_RADIUS)
+                .min_size(vec2(width, 32.0));
+            if hand(ui.add(button)).clicked() {
+                clicked = Some(i);
+            }
+        }
+    });
+    clicked
 }
 
 fn card<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
@@ -1863,6 +2022,13 @@ fn fill_bar(ui: &Ui, mut rect: Rect, fraction: f32, color: Color32) {
     }
 }
 
+/// Linha já com a altura dos campos: a de `horizontal` cresce no meio e
+/// desalinha o que veio antes.
+fn field_row(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
+    let size = vec2(ui.available_width(), 32.0);
+    ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), content);
+}
+
 fn stepper(
     ui: &mut Ui,
     label: &str,
@@ -1871,7 +2037,7 @@ fn stepper(
     range: std::ops::RangeInclusive<u32>,
     suffix: &str,
 ) {
-    ui.horizontal(|ui| {
+    field_row(ui, |ui| {
         ui.label(label);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let button = |ui: &mut Ui, sign: &str| {
@@ -2028,7 +2194,8 @@ mod tests {
     use super::*;
     use crate::agenda::Slot;
     use crate::config::Item;
-    use crate::ipc::Day;
+    use crate::history::Record;
+    use crate::report::{Bar, Report};
 
     fn snapshot() -> Snapshot {
         let config = Config::default();
@@ -2047,15 +2214,36 @@ mod tests {
             today_seconds: 1500,
             today_pomodoros: 1,
             today_subjects: vec![("Leitura".into(), 1500)],
+            focus_seconds: 0,
             week_seconds: 3000,
             week_pomodoros: 2,
-            days: (1..=7)
-                .map(|n| Day {
-                    weekday: "seg".into(),
-                    date: format!("0{n}/01"),
-                    seconds: n * 200,
-                })
-                .collect(),
+            report: Report {
+                period: Period::Week,
+                back: 0,
+                title: "28/12 a 03/01".into(),
+                seconds: 5600,
+                pomodoros: 3,
+                previous: 1400,
+                studied_days: 2,
+                days: 4,
+                bars: (1..=7)
+                    .map(|n| Bar {
+                        label: "x".into(),
+                        name: format!("0{n}/01"),
+                        seconds: n * 200,
+                        current: n == 7,
+                    })
+                    .collect(),
+                subjects: vec![("Leitura".into(), 3000)],
+                planned: Some((1800, 7200)),
+                sessions: vec![Record {
+                    end: Local::now().naive_local(),
+                    seconds: 1500,
+                    completed: true,
+                    subject: "Leitura".into(),
+                }],
+                older: true,
+            },
             streak: Streak {
                 days: 2,
                 best: 9,
@@ -2134,11 +2322,15 @@ mod tests {
     #[test]
     fn adiciona_e_remove_materias() {
         let (mut h, sent, _tx) = window(Tab::Settings);
+        h.state_mut().section = Section::Subjects;
+        h.run();
         h.state_mut().new_subject = "Química".into();
         h.run();
         h.get_all_by_label("Adicionar").next().unwrap().click();
         h.run();
-        h.get_all_by_label("Remover").next().unwrap().click();
+        h.get_by_label("Abrir Estudo").click();
+        h.run();
+        h.get_by_label("Remover").click();
         h.run();
         assert_eq!(
             *sent.borrow(),
@@ -2152,6 +2344,8 @@ mod tests {
     #[test]
     fn botoes_de_backup_enviam_pedidos() {
         let (mut h, sent, _tx) = window(Tab::Settings);
+        h.state_mut().section = Section::Data;
+        h.run();
         for label in ["Exportar…", "Importar…"] {
             h.get_by_label(label).scroll_to_me();
             h.run();
@@ -2164,6 +2358,8 @@ mod tests {
     #[test]
     fn interruptores_enviam_a_mudanca() {
         let (mut h, sent, _tx) = window(Tab::Settings);
+        h.state_mut().section = Section::General;
+        h.run();
         h.get_by_label("Som ao terminar").click();
         h.run();
         h.get_by_label("Abrir ao ligar o PC").click();
@@ -2223,6 +2419,10 @@ mod tests {
     #[test]
     fn digitar_horas_define_a_meta() {
         let (mut h, sent, _tx) = window(Tab::Settings);
+        h.state_mut().section = Section::Subjects;
+        h.run();
+        h.get_by_label("Abrir Leitura").click();
+        h.run();
         h.get_all_by_value("definir").next().unwrap().click();
         h.run();
         h.event(egui::Event::Text("8".into()));
@@ -2242,6 +2442,9 @@ mod tests {
         let (mut h, sent, tx) = window(Tab::Agenda);
         h.state_mut().slot.day = 2;
         h.run();
+        assert!(h.query_by_label("Adicionar").is_none());
+        h.get_by_label("+ Adicionar sessão").click();
+        h.run();
         h.get_by_label("Adicionar").click();
         h.run();
         let slot = Slot::new(2, 19 * 60, 60, "Estudo");
@@ -2258,6 +2461,9 @@ mod tests {
         h.get_by_label("Conflita com Estudo, 19:00 às 20:00.");
         h.get_by_label("Adicionar").click();
         h.run();
+        h.get_by_label("Alterar ou remover").click();
+        h.run();
+        assert!(h.query_by_label("Adicionar").is_none(), "um formulário só");
         h.get_by_label("Remover").click();
         h.run();
         assert_eq!(sent.borrow()[1..], [Request::RemoveSlots(vec![slot])]);
@@ -2288,6 +2494,7 @@ mod tests {
         h.run();
         h.state_mut().slot.content = "Edital".into();
         h.state_mut().slot.repeat = crate::agenda::Repeat::Weekly;
+        h.state_mut().slot.adding = true;
         h.run();
         h.get_by_label("Adicionar").click();
         h.run();
@@ -2306,6 +2513,64 @@ mod tests {
         h.get_by_label("Remover 3?").click();
         h.run();
         assert_eq!(*sent.borrow(), [Request::RemoveSlots(sessions)]);
+    }
+
+    #[test]
+    fn lapis_altera_uma_sessao() {
+        let (mut h, sent, tx) = window(Tab::Agenda);
+        let today = Local::now().date_naive();
+        let mut state = snapshot();
+        state.config.agenda_mensal = true;
+        let first = Slot::on(today, 8 * 60, 60, "Estudo", "Edital");
+        let second = Slot::on(today, 10 * 60, 60, "Projeto", "");
+        state.config.cronograma_mensal = vec![first.clone(), second];
+        tx.send(state.clone()).unwrap();
+        h.run();
+        h.get_all_by_label("Alterar ou remover")
+            .next()
+            .unwrap()
+            .click();
+        h.run();
+        h.get_by_label("Alterar sessão");
+        h.state_mut().slot.edit(9 * 60 + 30, "Projeto", "Crase");
+        h.run();
+        h.get_by_label("Conflita com Projeto, 10:00 às 11:00.");
+        h.get_by_label("Salvar").click();
+        h.run();
+        assert!(sent.borrow().is_empty(), "não salva em cima de outra");
+        h.get_by_label("Cancelar").click();
+        h.run();
+        assert!(h.query_by_label("Alterar sessão").is_none());
+        h.get_by_label("Edital");
+
+        h.get_all_by_label("Alterar ou remover")
+            .next()
+            .unwrap()
+            .click();
+        h.run();
+        h.state_mut().slot.edit(8 * 60 + 30, "Projeto", "Crase");
+        h.run();
+        h.get_by_label("Salvar").click();
+        h.run();
+        let new = Slot::on(today, 8 * 60 + 30, 60, "Projeto", "Crase");
+        let change = Request::ChangeSlot(Box::new((first, new)));
+        assert_eq!(*sent.borrow(), [change]);
+        assert!(h.query_by_label("Alterar sessão").is_none());
+
+        // No semanal também, sem o conteúdo.
+        state.config.agenda_mensal = false;
+        let weekday = h.state().today;
+        state.config.cronograma = vec![Slot::new(weekday, 0, 60, "Estudo")];
+        tx.send(state).unwrap();
+        h.run();
+        h.get_by_label("Semanal").click();
+        h.run();
+        h.get_by_label("Alterar ou remover").click();
+        h.run();
+        h.get_by_label("Alterar sessão");
+        h.get_by_label("Salvar").click();
+        h.run();
+        assert_eq!(sent.borrow().len(), 1, "nada mudou, nada a pedir");
     }
 
     #[test]
@@ -2430,6 +2695,8 @@ mod tests {
         h.get_by_label("Aprendiz");
         h.get_by_label("6h40 de estudo, faltam 13h20 para Praticante");
         h.get_by_label("Antiga"); // fora da lista, mas estudada
+        h.get_by_label("Medalhas").click();
+        h.run();
         h.get_by_label("2 de 9"); // recorde de 9 dias: medalhas de 3 e 7
         h.get_by_label("Faltam 5 dias para a próxima.");
         h.get_by_label("1 de 9");
@@ -2460,6 +2727,8 @@ mod tests {
     #[test]
     fn escolher_o_idioma_muda_a_janela() {
         let (mut h, sent, tx) = window(Tab::Settings);
+        h.state_mut().section = Section::General;
+        h.run();
         h.get_by_label("English").click();
         h.run();
         let english = Config {
@@ -2485,8 +2754,18 @@ mod tests {
             "de", "da", "do", "para", "em", "uma", "hoje", "dia", "dias", "foco", "agenda",
             "faltam", "estudo", "horas",
         ];
-        for tab in Tab::ALL {
+        // Cada aba, com as suas seções e com o que abre ao clicar.
+        let views = Tab::ALL
+            .into_iter()
+            .flat_map(|tab| (0..4).map(move |i| (tab, i)));
+        for (tab, view) in views {
             let (mut h, _sent, tx) = window(tab);
+            h.state_mut().section = Section::ALL[view];
+            h.state_mut().medals = view == 1;
+            h.state_mut().reports = view == 1;
+            h.state_mut().open_tips = Some(view);
+            h.state_mut().open_subject = Some("Math".into());
+            h.state_mut().slot.adding = view == 1;
             let mut english = snapshot();
             english.config.idioma = Language::En;
             // Nomes das matérias são do usuário e não são traduzidos.
@@ -2516,6 +2795,8 @@ mod tests {
     #[test]
     fn grupos_reunem_materias() {
         let (mut h, sent, tx) = window(Tab::Settings);
+        h.state_mut().section = Section::Subjects;
+        h.run();
         h.state_mut().new_group = "Música".into();
         h.run();
         let add = h.get_all_by_label("Adicionar").last().unwrap();
@@ -2561,7 +2842,9 @@ mod tests {
         h.get_by_label_contains("já estão em outros grupos");
         h.state_mut().tab = Tab::Stats;
         h.run();
-        h.get_by_label("Grupos nos últimos 7 dias");
+        h.state_mut().reports = true;
+        h.run();
+        h.get_by_label("Tempo por grupo");
         h.get_by_label("50min (6h40 no total)");
     }
 
@@ -2592,9 +2875,11 @@ mod tests {
         assert_eq!(*sent.borrow(), [Request::SelectSubject("Leitura".into())]);
         sent.borrow_mut().clear();
         h.state_mut().tab = Tab::Settings;
+        h.state_mut().section = Section::Subjects;
         h.state_mut().new_subject = " Canto ".into();
         h.run();
-        assert_eq!(h.get_all_by_label("Adicionar descrição").count(), 1);
+        h.get_by_label("Abrir Leitura");
+        assert!(h.query_by_label("Abrir Estudo").is_none());
         h.get_all_by_label("Adicionar").next().unwrap().click();
         h.run();
         let expected = [Request::AddSubject(" Canto ".into())];
@@ -2695,7 +2980,7 @@ mod tests {
         h.get_by_label("Capítulo 2");
         h.get_by_label("Soma: 7h, a meta total da matéria");
         h.get_by_label("Checklist 1/2");
-        h.state_mut().tab = Tab::Settings;
+        h.state_mut().open_settings_of(subject.clone());
         h.run();
         h.get_by_label("Checklist 1/2").click();
         h.run();
@@ -2725,7 +3010,10 @@ mod tests {
     #[test]
     fn cada_aba_tem_a_sua_rolagem() {
         let (mut h, _sent, _tx) = window(Tab::Settings);
-        h.get_by_label("Exportar…").scroll_to_me();
+        h.state_mut().section = Section::Subjects;
+        h.set_size(vec2(440.0, 300.0));
+        h.run();
+        h.get_by_label("Grupos").scroll_to_me();
         h.run();
         h.state_mut().tab = Tab::Agenda;
         h.run();
@@ -2736,6 +3024,8 @@ mod tests {
     #[test]
     fn limpa_a_agenda_em_dois_cliques_e_restaura() {
         let (mut h, sent, tx) = window(Tab::Settings);
+        h.state_mut().section = Section::Data;
+        h.run();
         let mut state = snapshot();
         state.config.cronograma = vec![Slot::new(0, 480, 60, "Projeto")];
         tx.send(state.clone()).unwrap();
@@ -2774,9 +3064,9 @@ mod tests {
         tx.send(state).unwrap();
         h.state_mut().slot.day = 0;
         h.run();
-        h.get_by_label("1h, seg");
+        h.get_by_label("Segunda-feira");
         h.get_by_label("2h30 na semana inteira");
-        // Uma vez no cronograma do dia e outra nas horas dele.
+        // Uma vez na sessão do dia e outra nas horas da semana.
         assert_eq!(h.query_all_by_label("Projeto").count(), 2);
         assert!(h.query_by_label("Leitura").is_none());
         h.get_by_label("qua").click();
@@ -2788,10 +3078,11 @@ mod tests {
     #[test]
     fn descricao_e_editada_nos_ajustes_e_aparece_no_timer() {
         let (mut h, sent, tx) = window(Tab::Settings);
-        h.get_all_by_label("Adicionar descrição")
-            .next()
-            .unwrap()
-            .click();
+        h.state_mut().section = Section::Subjects;
+        h.run();
+        h.get_by_label("Abrir Estudo").click();
+        h.run();
+        h.get_by_label("Adicionar descrição").click();
         h.run();
         h.state_mut().note.as_mut().unwrap().1 = "Capítulo 2".into();
         h.run();
@@ -2911,6 +3202,56 @@ mod tests {
     }
 
     #[test]
+    fn timer_cabe_na_menor_janela_com_conteudo_longo() {
+        for follow in [false, true] {
+            let (mut h, _sent, tx) = window(Tab::Timer);
+            h.set_size(vec2(440.0, 600.0));
+            let mut state = snapshot();
+            let text = "Álgebra: frações, potências e expoente negativo. ".repeat(4);
+            state.config.add_group("Exatas");
+            state.config.set_note("Estudo", &text);
+            state.config.seguir_agenda = follow;
+            let slot = Slot::on(Local::now().date_naive(), 0, 1440, "Estudo", text.trim());
+            state.config.agenda_mensal = true;
+            state.config.cronograma_mensal = vec![slot];
+            tx.send(state).unwrap();
+            h.run();
+            let end = h.get_by_label("+5 min").rect().bottom();
+            let today = h.get_by_label("Hoje").rect().top();
+            assert!(end <= today, "{follow}: {end} {today}");
+        }
+    }
+
+    #[test]
+    fn gerenciar_materias_abre_a_secao_certa() {
+        let (mut h, _sent, _tx) = window(Tab::Subjects);
+        h.run();
+        h.get_by_label("Suas matérias");
+        let (mut h, _sent, _tx) = window(Tab::Timer);
+        h.state_mut().show(Tab::Subjects);
+        h.run();
+        h.get_by_label("Suas matérias");
+    }
+
+    #[test]
+    fn relatorios_mudam_de_periodo() {
+        let (mut h, sent, _tx) = window(Tab::Stats);
+        h.get_by_label("Relatórios").click();
+        h.run();
+        h.get_by_label("30min de 2h planejadas");
+        h.get_by_label("1h10 a mais que na semana anterior, até o mesmo ponto");
+        for label in ["‹", "Mês"] {
+            h.get_by_label(label).click();
+            h.run();
+        }
+        let expected = [
+            Request::ShowReport(Period::Week, 1),
+            Request::ShowReport(Period::Month, 0),
+        ];
+        assert_eq!(*sent.borrow(), expected);
+    }
+
+    #[test]
     fn dicas_usam_os_dados_do_usuario() {
         let (mut h, _sent, _tx) = window(Tab::Tips);
         h.run();
@@ -2926,7 +3267,7 @@ mod tests {
         let (mut h, _sent, _tx) = window(Tab::Timer);
         h.get_by_label("Progresso").click();
         h.run();
-        h.get_by_label("Foco por dia");
+        h.get_by_label("Esta semana");
         h.get_by_label("Próxima marca: 3 dias");
         h.get_by_label("Ajustes").click();
         h.run();

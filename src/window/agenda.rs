@@ -1,19 +1,20 @@
 //! Aba Agenda: o cronograma da semana e o do mês, cada um com o seu conteúdo.
 
-use chrono::{Datelike, Days, Local, NaiveDate, Timelike};
+use chrono::{Datelike, Days, Local, NaiveDate, Timelike, Weekday};
 use eframe::egui::{
     self, Align, Align2, Button, ComboBox, DragValue, FontId, Label, Layout, Margin, RichText,
     ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, vec2,
 };
 
 use super::{
-    BUTTON_RADIUS, Window, bold, capitalize, card, group_filter, hand, heading, list_height, pal,
-    picked_subject, subject_choices, subject_list_id,
+    BUTTON_RADIUS, Window, block, bold, capitalize, card, field_row, group_filter, hand, heading,
+    list_height, pal, picked_subject, segments, subject_choices, subject_list_id,
 };
 use crate::agenda::{
-    Planned, Repeat, Slot, current, date_text, first_of_month, format_time, month_name, parse_time,
-    plan, upcoming, weekday_name,
+    Planned, Repeat, Slot, add_focus, current, date_text, first_of_month, format_time, month_name,
+    parse_time, plan, upcoming, weekday_name,
 };
+use crate::config::Config;
 use crate::history::format_duration;
 use crate::ipc::{Request, Tab};
 use crate::streak::monday_of;
@@ -37,6 +38,54 @@ pub struct Draft {
     pub repeat: Repeat,
     /// Matéria que espera a confirmação para sair do mês.
     clearing: Option<String>,
+    editing: Option<Edit>,
+    /// O formulário de sessão nova está aberto.
+    pub adding: bool,
+    /// Um formulário acabou de abrir: rolar até ele.
+    reveal: bool,
+}
+
+/// Uma sessão já marcada que está sendo alterada.
+struct Edit {
+    original: Slot,
+    date: NaiveDate,
+    start: u32,
+    minutes: u32,
+    subject: String,
+    content: String,
+    /// Só filtra a lista daqui, sem mexer no filtro do app.
+    group: String,
+}
+
+impl Edit {
+    fn new(slot: &Slot, date: NaiveDate, config: &Config) -> Self {
+        let shown = config.in_filter(&slot.materia);
+        Self {
+            original: slot.clone(),
+            date,
+            start: slot.start().unwrap_or(0),
+            minutes: slot.minutos,
+            subject: slot.materia.clone(),
+            content: slot.conteudo.clone(),
+            group: if shown {
+                config.filtro_grupo.clone()
+            } else {
+                String::new()
+            },
+        }
+    }
+
+    fn slot(&self) -> Slot {
+        if self.original.is_monthly() {
+            let content = self.content.trim();
+            return Slot::on(self.date, self.start, self.minutes, &self.subject, content);
+        }
+        let day = self.date.weekday().num_days_from_monday() as usize;
+        Slot {
+            conteudo: self.original.conteudo.clone(),
+            ..Slot::new(day, self.start, self.minutes, &self.subject)
+        }
+    }
 }
 
 impl Draft {
@@ -53,7 +102,18 @@ impl Draft {
             content: String::new(),
             repeat: Repeat::Never,
             clearing: None,
+            editing: None,
+            adding: false,
+            reveal: false,
         }
+    }
+
+    #[cfg(test)]
+    pub fn edit(&mut self, start: u32, subject: &str, content: &str) {
+        let edit = self.editing.as_mut().unwrap();
+        edit.start = start;
+        edit.subject = subject.into();
+        edit.content = content.into();
     }
 }
 
@@ -69,11 +129,16 @@ impl Window {
                     heading(ui, t!("Cronograma da semana", "Weekly schedule"));
                     self.day_picker(ui);
                 }
-                ui.add_space(4.0);
-                self.day_slots(ui);
             });
             ui.add_space(8.0);
-            card(ui, |ui| self.slot_form(ui));
+            card(ui, |ui| self.day_slots(ui));
+            if self.slot.adding {
+                ui.add_space(8.0);
+                let form = ui.scope(|ui| card(ui, |ui| self.slot_form(ui)));
+                if std::mem::take(&mut self.slot.reveal) {
+                    form.response.scroll_to_me(None);
+                }
+            }
             let date = self.shown_date();
             let slots = self.state.config.agenda_of(self.slot.monthly);
             if slots.iter().any(|s| s.falls_on(date)) {
@@ -85,26 +150,11 @@ impl Window {
 
     /// Escolha do cronograma à vista e, se for o outro, um botão para segui-lo.
     fn schedule_switch(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            let width = (ui.available_width() - 4.0) / 2.0;
-            for (monthly, name) in [
-                (false, t!("Semanal", "Weekly")),
-                (true, t!("Mensal", "Monthly")),
-            ] {
-                let p = pal();
-                let selected = self.slot.monthly == monthly;
-                let color = if selected { p.on_accent } else { p.text };
-                let button = Button::selectable(selected, RichText::new(name).color(color))
-                    .fill(if selected { p.accent } else { p.raised })
-                    .frame_when_inactive(true)
-                    .corner_radius(BUTTON_RADIUS)
-                    .min_size(vec2(width, 30.0));
-                if hand(ui.add(button)).clicked() {
-                    self.slot.monthly = monthly;
-                }
-            }
-        });
+        let names = [t!("Semanal", "Weekly"), t!("Mensal", "Monthly")];
+        if let Some(i) = segments(ui, &names, usize::from(self.slot.monthly)) {
+            self.slot.monthly = i == 1;
+            self.slot.editing = None;
+        }
         let monthly = self.slot.monthly;
         let in_use = self.state.config.agenda_mensal == monthly;
         let text = match (in_use, monthly) {
@@ -204,6 +254,7 @@ impl Window {
         }
         if let Some(date) = chosen {
             self.slot.date = date;
+            self.slot.editing = None;
             self.slot.edited = false;
             // Logo depois da última sessão do dia ou, sem nenhuma, no começo.
             let slots = &self.state.config.cronograma_mensal;
@@ -274,6 +325,7 @@ impl Window {
                 let names = (name.into(), name.into());
                 if self.day_cell(ui, names, date, vec2(width, 38.0)) {
                     self.slot.day = day;
+                    self.slot.editing = None;
                     self.slot.start = self.slot.first_start;
                     self.slot.edited = false;
                 }
@@ -286,57 +338,186 @@ impl Window {
         let date = self.shown_date();
         let is_today = date == Local::now().date_naive();
         let slots = self.state.config.agenda_of(monthly);
-        let slots = plan(slots, date, &self.state.today_subjects);
-        if monthly {
-            let weekday = weekday_name(date.weekday().num_days_from_monday() as usize);
-            let text = format!("{}, {weekday}", date_text(date));
-            ui.label(RichText::new(text).font(bold(14.0)));
-        }
-        if slots.is_empty() {
-            let note = t!(
-                "Nada marcado neste dia. Adicione um horário abaixo.",
-                "Nothing planned for this day. Add a time slot below."
-            );
-            ui.label(RichText::new(note).color(pal().muted));
-            return;
-        }
-        let mut study = None;
-        for Planned { slot, missing } in &slots {
-            let done = is_today && *missing == 0;
-            ui.horizontal(|ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let remove = Button::new(
-                        RichText::new(t!("Remover", "Remove"))
-                            .size(13.0)
-                            .color(pal().muted),
-                    )
-                    .frame(false);
-                    if hand(ui.add(remove)).clicked() {
-                        (self.send)(Request::RemoveSlots(vec![slot.clone()]));
-                    }
-                    if done {
-                        ui.label(RichText::new(t!("Feito", "Done")).color(pal().phases[1]));
-                    } else if is_today {
-                        let button =
-                            Button::new(t!("Estudar", "Study")).corner_radius(BUTTON_RADIUS);
-                        if hand(ui.add(button)).clicked() {
-                            study = Some(slot.materia.clone());
-                        }
-                    }
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        ui.label(RichText::new(slot.time_text()).color(pal().muted));
-                        ui.add(Label::new(&slot.materia).truncate());
-                    });
+        let slots = if is_today {
+            self.today_plan(slots)
+        } else {
+            plan(slots, date, &[])
+        };
+        ui.spacing_mut().item_spacing.y = 8.0;
+        let weekday = full_weekday(date);
+        let title = if monthly {
+            format!("{}, {weekday}", date_text(date))
+        } else {
+            capitalize(weekday)
+        };
+        let minutes: u32 = slots.iter().map(|p| p.slot.minutos).sum();
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if minutes > 0 {
+                    let total = format_duration(u64::from(minutes) * 60);
+                    ui.label(RichText::new(total).font(bold(16.0)).color(pal().mark));
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    heading(ui, &title);
                 });
             });
-            if !slot.conteudo.is_empty() {
-                let text = RichText::new(&slot.conteudo).size(13.0).color(pal().muted);
-                ui.add(Label::new(text).truncate());
+        });
+        if slots.is_empty() {
+            let note = t!("Nada marcado neste dia.", "Nothing planned for this day.");
+            ui.label(RichText::new(note).color(pal().muted));
+        }
+        let mut study = None;
+        let mut edit = None;
+        for planned in &slots {
+            let slot = &planned.slot;
+            let editing = self.slot.editing.as_ref();
+            if editing.is_some_and(|e| e.original == *slot) {
+                let form = ui.scope(|ui| self.edit_form(ui));
+                if std::mem::take(&mut self.slot.reveal) {
+                    form.response.scroll_to_me(None);
+                }
+                continue;
             }
+            match session_block(ui, planned, is_today) {
+                Some(Action::Edit) => edit = Some(Edit::new(slot, date, &self.state.config)),
+                Some(Action::Study) => study = Some(slot.materia.clone()),
+                None => {}
+            }
+        }
+        if !self.slot.adding {
+            let text = t!("+ Adicionar sessão", "+ Add session");
+            let button = Button::new(text)
+                .corner_radius(BUTTON_RADIUS)
+                .min_size(vec2(ui.available_width(), 34.0));
+            let button = ui.vertical_centered(|ui| hand(ui.add(button))).inner;
+            if button.clicked() {
+                self.slot.adding = true;
+                self.slot.reveal = true;
+                self.slot.editing = None;
+            }
+        }
+        if edit.is_some() {
+            self.slot.editing = edit;
+            self.slot.adding = false;
+            self.slot.reveal = true;
         }
         if let Some(subject) = study {
             (self.send)(Request::SelectSubject(subject));
             self.tab = Tab::Timer;
+        }
+    }
+
+    /// A sessão aberta pelo lápis, no lugar da linha dela.
+    fn edit_form(&mut self, ui: &mut Ui) {
+        let Some(edit) = &mut self.slot.editing else {
+            return;
+        };
+        let monthly = edit.original.is_monthly();
+        // As listas usam o grupo escolhido aqui.
+        let config = Config {
+            filtro_grupo: edit.group.clone(),
+            ..self.state.config.clone()
+        };
+        let mut save = false;
+        let mut close = false;
+        let mut remove = false;
+        let frame = egui::Frame::new()
+            .fill(pal().bg)
+            .corner_radius(BUTTON_RADIUS)
+            .inner_margin(10);
+        frame.show(ui, |ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            ui.set_width(ui.available_width());
+            let title = t!("Alterar sessão", "Edit session");
+            ui.label(RichText::new(title).font(bold(14.0)));
+            if let Some(group) = group_filter(ui, &config, ui.available_width()) {
+                if let Some(subject) = config.last_of(&group) {
+                    edit.subject.clone_from(subject);
+                }
+                edit.group = group;
+            }
+            ComboBox::from_id_salt(subject_list_id("materia da edicao", &config))
+                .width(ui.available_width())
+                .height(list_height(ui))
+                .truncate()
+                .selected_text(picked_subject(&config, &edit.subject))
+                .show_ui(ui, |ui| {
+                    if let Some(name) = subject_choices(ui, &config, &edit.subject) {
+                        edit.subject = name;
+                    }
+                });
+            let name = |date: NaiveDate| {
+                let weekday = weekday_name(date.weekday().num_days_from_monday() as usize);
+                if monthly {
+                    format!("{}, {weekday}", date_text(date))
+                } else {
+                    weekday.to_owned()
+                }
+            };
+            ComboBox::from_id_salt("dia da edicao")
+                .width(ui.available_width())
+                .height(list_height(ui))
+                .selected_text(name(edit.date))
+                .show_ui(ui, |ui| {
+                    let (first, count) = match edit.original.date() {
+                        Some(date) => (date - Days::new(7), 60),
+                        None => (monday_of(edit.date), 7),
+                    };
+                    for date in first.iter_days().take(count) {
+                        ui.selectable_value(&mut edit.date, date, name(date));
+                    }
+                });
+            if monthly {
+                let input = ui.add(content_input(&mut edit.content));
+                save = input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            }
+            field_row(ui, |ui| {
+                time_inputs(ui, &mut edit.start, &mut edit.minutes);
+            });
+            let slot = edit.slot();
+            let slots = config.agenda_of(monthly).iter();
+            let problem = slot_problem(slots.filter(|s| **s != edit.original), &slot);
+            let ready = problem.is_none() && config.in_filter(&edit.subject);
+            if let Some(problem) = problem {
+                ui.label(RichText::new(problem).size(13.0).color(pal().phases[0]));
+            }
+            ui.horizontal(|ui| {
+                let button = |text| {
+                    Button::new(text)
+                        .corner_radius(BUTTON_RADIUS)
+                        .min_size(vec2(90.0, 30.0))
+                };
+                let text = RichText::new(t!("Salvar", "Save")).color(pal().on_accent);
+                let main = button(text).fill(pal().accent);
+                save |= hand(ui.add_enabled(ready, main)).clicked();
+                let text = RichText::new(t!("Cancelar", "Cancel"));
+                close = hand(ui.add(button(text))).clicked();
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let text = RichText::new(t!("Remover", "Remove")).color(pal().muted);
+                    if hand(ui.add(Button::new(text).frame(false))).clicked() {
+                        remove = true;
+                    }
+                });
+            });
+            save &= ready;
+        });
+        if save {
+            let (old, new) = (edit.original.clone(), edit.slot());
+            // Acompanha a sessão que mudou de dia.
+            let date = edit.date;
+            self.slot.date = if monthly { date } else { self.slot.date };
+            if !monthly {
+                self.slot.day = date.weekday().num_days_from_monday() as usize;
+            }
+            if old != new {
+                (self.send)(Request::ChangeSlot(Box::new((old, new))));
+            }
+        }
+        if remove {
+            (self.send)(Request::RemoveSlots(vec![edit.original.clone()]));
+        }
+        if save || close || remove {
+            self.slot.editing = None;
         }
     }
 
@@ -349,12 +530,23 @@ impl Window {
         monday_of(today) + Days::new(self.slot.day as u64)
     }
 
+    /// As sessões de hoje, já com o foco em andamento.
+    fn today_plan(&self, slots: &[Slot]) -> Vec<Planned> {
+        let now = Local::now();
+        let state = &self.state;
+        let mut plan = plan(slots, now.date_naive(), &state.today_subjects);
+        let minute = now.hour() * 60 + now.minute();
+        let subject = &state.config.materia_atual;
+        add_focus(&mut plan, minute, subject, state.focus_seconds);
+        plan
+    }
+
     /// O conteúdo da sessão que a agenda pede agora, se foi escrito.
     pub(super) fn followed_content(&self) -> Option<&str> {
         let config = &self.state.config;
         let now = Local::now();
         let today = now.date_naive();
-        let plan = plan(config.agenda(), today, &self.state.today_subjects);
+        let plan = self.today_plan(config.agenda());
         let slot = match current(&plan, now.hour() * 60 + now.minute()) {
             Some(planned) => &planned.slot,
             None if plan.is_empty() => upcoming(config.agenda(), today)?.slot,
@@ -379,7 +571,7 @@ impl Window {
         let config = &self.state.config;
         let now = Local::now();
         let today = now.date_naive();
-        let plan = plan(config.agenda(), today, &self.state.today_subjects);
+        let plan = self.today_plan(config.agenda());
         let minute = now.hour() * 60 + now.minute();
         let muted =
             |text: String| Label::new(RichText::new(text).size(14.0).color(pal().muted)).truncate();
@@ -458,7 +650,18 @@ impl Window {
             let day = weekday_name(self.slot.day);
             tf!("Novo horário ({day})", "New time slot ({day})")
         };
-        heading(ui, &title);
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let close = RichText::new(t!("Fechar", "Close")).size(13.0);
+                let close = Button::new(close.color(pal().muted)).frame(false);
+                if hand(ui.add(close)).clicked() {
+                    self.slot.adding = false;
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    heading(ui, &title);
+                });
+            });
+        });
         let date = self.shown_date();
         let config = &self.state.config;
         let draft = &mut self.slot;
@@ -493,16 +696,7 @@ impl Window {
             subject.clone_from(chosen);
         }
         if monthly {
-            let hint = t!(
-                "Conteúdo (opcional), como Crase e regência",
-                "Content (optional), like Chapters 3 and 4"
-            );
-            let input = TextEdit::singleline(&mut draft.content)
-                .hint_text(RichText::new(hint).color(pal().muted))
-                .char_limit(200)
-                .margin(Margin::symmetric(10, 7))
-                .desired_width(f32::INFINITY);
-            ui.add(input);
+            ui.add(content_input(&mut draft.content));
             ComboBox::from_id_salt("repetir")
                 .width(ui.available_width())
                 .selected_text(draft.repeat.label())
@@ -514,50 +708,15 @@ impl Window {
         }
         let mut add = None;
         let mut problem = None;
-        ui.horizontal(|ui| {
-            ui.label(t!("Início", "Start"));
-            let start = DragValue::new(&mut draft.start)
-                .range(0..=23 * 60 + 55)
-                .speed(1.0)
-                .custom_formatter(|n, _| format_time(n as u32))
-                .custom_parser(|text| parse_time(text).map(f64::from));
-            let start = ui.add_sized([64.0, 30.0], start);
-            draft.edited |= start.changed();
-            if start.dragged() {
-                draft.start -= draft.start % 5;
-            }
-            ui.label(t!("Duração", "Length"));
-            let minutes = DragValue::new(&mut draft.minutes)
-                .range(5..=720)
-                .speed(1.0)
-                .suffix(" min");
-            if ui.add_sized([78.0, 30.0], minutes).dragged() {
-                draft.minutes -= draft.minutes % 5;
-            }
+        field_row(ui, |ui| {
+            draft.edited |= time_inputs(ui, &mut draft.start, &mut draft.minutes);
             let slot = if monthly {
                 let content = draft.content.trim();
                 Slot::on(draft.date, draft.start, draft.minutes, &subject, content)
             } else {
                 Slot::new(draft.day, draft.start, draft.minutes, &subject)
             };
-            let slots = config.agenda_of(monthly);
-            let conflict = slots.iter().find(|s| s.overlaps(&slot));
-            problem = match conflict {
-                Some(s) => Some(tf!(
-                    "Conflita com {}, {}.",
-                    "Conflicts with {}, {}.",
-                    s.materia,
-                    s.time_text()
-                )),
-                None if slot.is_valid() => None,
-                None => Some(
-                    t!(
-                        "O horário não pode passar da meia-noite.",
-                        "The slot cannot go past midnight."
-                    )
-                    .into(),
-                ),
-            };
+            problem = slot_problem(config.agenda_of(monthly).iter(), &slot);
             let button = Button::new(t!("Adicionar", "Add"))
                 .corner_radius(BUTTON_RADIUS)
                 .min_size(vec2(0.0, 30.0));
@@ -598,7 +757,7 @@ impl Window {
         }
     }
 
-    /// As horas do dia escolhido, por matéria, e o total da semana ou do mês.
+    /// As horas da semana ou do mês, no total e das matérias do dia escolhido.
     fn day_total(&mut self, ui: &mut Ui, date: NaiveDate) {
         let config = &self.state.config;
         let draft = &mut self.slot;
@@ -611,28 +770,26 @@ impl Window {
             let minutes: u32 = slots.iter().map(|s| s.minutos).sum();
             format_duration(u64::from(minutes) * 60)
         };
-        let (hours, all) = (total(&day), total(&period));
-        let (title, all) = if draft.monthly {
-            let (date, month) = (date_text(date), month_name(month));
-            (
-                tf!("{hours} em {date}", "{hours} on {date}"),
-                tf!("{all} em {month} inteiro", "{all} in all of {month}"),
-            )
+        let all = total(&period);
+        let title = if draft.monthly {
+            let month = month_name(month);
+            tf!("{all} em {month} inteiro", "{all} in all of {month}")
         } else {
-            let weekday = weekday_name(draft.day);
-            (
-                format!("{hours}, {weekday}"),
-                tf!("{all} na semana inteira", "{all} in the whole week"),
-            )
+            tf!("{all} na semana inteira", "{all} in the whole week")
         };
         heading(ui, &title);
+        let note = t!(
+            "Das matérias deste dia, no total:",
+            "This day's subjects, in total:"
+        );
+        ui.label(RichText::new(note).size(13.0).color(pal().muted));
         let subjects = config.materias.iter();
         for subject in subjects.filter(|m| day.iter().any(|s| s.materia == **m)) {
             let own = |slots: &[&Slot]| -> Vec<Slot> {
                 let own = slots.iter().filter(|s| s.materia == *subject);
                 own.map(|s| (*s).clone()).collect()
             };
-            let minutes: u32 = own(&day).iter().map(|s| s.minutos).sum();
+            let minutes: u32 = own(&period).iter().map(|s| s.minutos).sum();
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if draft.monthly {
@@ -669,8 +826,141 @@ impl Window {
                 });
             });
         }
-        ui.label(RichText::new(all).size(13.0).color(pal().muted));
     }
+}
+
+/// O que o usuário pediu no bloco de uma sessão.
+enum Action {
+    Edit,
+    Study,
+}
+
+/// Uma sessão: a matéria em destaque, o horário embaixo e, à parte, o conteúdo.
+fn session_block(ui: &mut Ui, planned: &Planned, is_today: bool) -> Option<Action> {
+    let slot = &planned.slot;
+    let mut action = None;
+    block(ui, |ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 3.0);
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if pencil(ui) {
+                    action = Some(Action::Edit);
+                }
+                if is_today && planned.missing == 0 {
+                    ui.label(RichText::new(t!("Feito", "Done")).color(pal().phases[1]));
+                } else if is_today {
+                    let button = Button::new(t!("Estudar", "Study")).corner_radius(BUTTON_RADIUS);
+                    if hand(ui.add(button)).clicked() {
+                        action = Some(Action::Study);
+                    }
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    let name = RichText::new(&slot.materia).font(bold(15.0));
+                    ui.add(Label::new(name).truncate());
+                });
+            });
+        });
+        ui.label(RichText::new(slot.time_text()).size(13.0).color(pal().text));
+        if !slot.conteudo.is_empty() {
+            let text = RichText::new(&slot.conteudo).size(13.0).color(pal().muted);
+            ui.add(Label::new(text).wrap());
+        }
+    });
+    action
+}
+
+fn full_weekday(date: NaiveDate) -> &'static str {
+    match date.weekday() {
+        Weekday::Mon => t!("segunda-feira", "Monday"),
+        Weekday::Tue => t!("terça-feira", "Tuesday"),
+        Weekday::Wed => t!("quarta-feira", "Wednesday"),
+        Weekday::Thu => t!("quinta-feira", "Thursday"),
+        Weekday::Fri => t!("sexta-feira", "Friday"),
+        Weekday::Sat => t!("sábado", "Saturday"),
+        Weekday::Sun => t!("domingo", "Sunday"),
+    }
+}
+
+fn content_input(text: &mut String) -> TextEdit<'_> {
+    let hint = t!(
+        "Conteúdo (opcional), como Crase e regência",
+        "Content (optional), like Chapters 3 and 4"
+    );
+    TextEdit::singleline(text)
+        .hint_text(RichText::new(hint).color(pal().muted))
+        .char_limit(200)
+        .margin(Margin::symmetric(10, 7))
+        .desired_width(f32::INFINITY)
+}
+
+/// Início e duração, em uma linha. Devolve se o início mudou.
+fn time_inputs(ui: &mut Ui, start: &mut u32, minutes: &mut u32) -> bool {
+    ui.label(t!("Início", "Start"));
+    let input = DragValue::new(start)
+        .range(0..=23 * 60 + 55)
+        .speed(1.0)
+        .custom_formatter(|n, _| format_time(n as u32))
+        .custom_parser(|text| parse_time(text).map(f64::from));
+    let input = ui.add_sized([64.0, 32.0], input);
+    if input.dragged() {
+        *start -= *start % 5;
+    }
+    ui.label(t!("Duração", "Length"));
+    let length = DragValue::new(minutes)
+        .range(5..=720)
+        .speed(1.0)
+        .suffix(" min");
+    if ui.add_sized([78.0, 32.0], length).dragged() {
+        *minutes -= *minutes % 5;
+    }
+    input.changed()
+}
+
+/// Por que a sessão não cabe entre as outras.
+fn slot_problem<'a>(mut others: impl Iterator<Item = &'a Slot>, slot: &Slot) -> Option<String> {
+    if let Some(s) = others.find(|s| s.overlaps(slot)) {
+        return Some(tf!(
+            "Conflita com {}, {}.",
+            "Conflicts with {}, {}.",
+            s.materia,
+            s.time_text()
+        ));
+    }
+    let late = t!(
+        "O horário não pode passar da meia-noite.",
+        "The slot cannot go past midnight."
+    );
+    (!slot.is_valid()).then(|| late.into())
+}
+
+/// Botão de lápis. Devolve se foi clicado.
+fn pencil(ui: &mut Ui) -> bool {
+    let (rect, response) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
+    let name = t!("Alterar ou remover", "Edit or remove");
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
+    let p = pal();
+    let color = if response.hovered() || response.has_focus() {
+        ui.painter().rect_filled(rect, BUTTON_RADIUS, p.hover);
+        p.text
+    } else {
+        p.muted
+    };
+    // Deitado a 45 graus, com a ponta embaixo, à esquerda.
+    let along = vec2(1.0, -1.0) / std::f32::consts::SQRT_2;
+    let across = vec2(along.y, -along.x);
+    let at = |x: f32, y: f32| rect.center() + along * x + across * y;
+    let stroke = Stroke::new(1.3_f32, color);
+    let body = vec![
+        at(-8.0, 0.0),
+        at(-4.5, -2.4),
+        at(7.0, -2.4),
+        at(7.0, 2.4),
+        at(-4.5, 2.4),
+    ];
+    let painter = ui.painter();
+    painter.add(egui::Shape::closed_line(body, stroke));
+    painter.line_segment([at(4.0, -2.4), at(4.0, 2.4)], stroke);
+    hand(response).on_hover_text(name).clicked()
 }
 
 impl Window {
@@ -781,5 +1071,29 @@ fn next_free<'a>(day: impl Iterator<Item = &'a Slot>, start: u32, minutes: u32) 
         free
     } else {
         start
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edicao_muda_o_dia_e_guarda_o_resto() {
+        let config = Config::default();
+        let friday = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
+        let monday = NaiveDate::from_ymd_opt(2027, 1, 4).unwrap();
+        for old in [
+            Slot::new(4, 480, 60, "A"),
+            Slot::on(friday, 480, 60, "A", "Crase"),
+        ] {
+            let mut edit = Edit::new(&old, friday, &config);
+            assert_eq!(edit.slot(), old);
+            edit.date = monday;
+            let new = edit.slot();
+            assert!(new.falls_on(monday) && !new.falls_on(friday));
+            assert_eq!(new.is_monthly(), old.is_monthly());
+            assert_eq!((new.inicio, new.conteudo), (old.inicio, old.conteudo));
+        }
     }
 }

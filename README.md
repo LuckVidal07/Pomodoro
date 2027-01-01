@@ -31,7 +31,7 @@ cada sessão:
 
 1. Copie o [pedido pronto](docs/cronograma-com-ia.md#o-pedido) e preencha seu objetivo e seus horários.
 2. Salve a resposta como `cronograma.json`.
-3. No app, use **Ajustes > Backup > Importar**.
+3. No app, use **Ajustes > Dados > Backup > Importar**.
 
 O [guia completo](docs/cronograma-com-ia.md) mostra cada passo e o que conferir no plano.
 
@@ -41,9 +41,9 @@ Os dados destas imagens são fictícios.
 
 <table>
 <tr>
+<td align="center" width="33%"><img src="docs/imagens/pt/relatorios.png" alt="Relatório da semana, com total, média por dia e gráfico"><br><b>Relatórios</b><br>O estudo por semana, mês e ano</td>
 <td align="center" width="33%"><img src="docs/imagens/pt/checklist.png" alt="Checklist de Biologia aberto no Timer"><br><b>Checklist</b><br>Os itens de cada matéria, com horas opcionais</td>
 <td align="center" width="33%"><img src="docs/imagens/pt/conquistas.png" alt="Aba Conquistas com o nível de seis matérias"><br><b>Conquistas</b><br>Níveis pelo tempo estudado e medalhas</td>
-<td align="center" width="33%"><img src="docs/imagens/pt/dicas.png" alt="Aba Dicas com a dica do dia"><br><b>Dicas</b><br>Técnicas de estudo e uma dica para o seu caso</td>
 </tr>
 </table>
 
@@ -76,7 +76,7 @@ Para compilar no Linux, com o [Rust](https://rustup.rs) 1.89 ou mais novo, rode
 ## Idioma
 
 Português e inglês. O app começa no idioma do sistema; para trocar, use
-**Ajustes > Idioma / Language** ou, na bandeja, **Opções > Idioma / Language**.
+**Ajustes > Geral > Idioma / Language** ou, na bandeja, **Opções > Idioma / Language**.
 Os nomes das suas matérias não são traduzidos.
 
 ## Usar
@@ -103,7 +103,7 @@ mudam junto com ele.
 `pomodoro --resumo` mostra as estatísticas no terminal.
 
 Durante o foco, o anel do timer queima como um pavio, e o fogo cresce conforme o
-tempo passa. Para desligar: **Ajustes > Fogo no anel durante o foco**.
+tempo passa. Para desligar: **Ajustes > Geral > Fogo no anel durante o foco**.
 
 ## Horas por matéria
 
@@ -113,7 +113,7 @@ falta aparece no Timer, no Progresso, no menu da bandeja e nas notificações.
 
 ## Grupos
 
-Em **Ajustes > Grupos**, crie grupos como "Música" ou "Engenharia elétrica" e
+Em **Ajustes > Matérias > Grupos**, crie grupos como "Música" ou "Engenharia elétrica" e
 clique nas matérias que fazem parte de cada um. Cada matéria fica em um grupo só:
 para mudá-la, desmarque no atual e ela volta a aparecer nos outros.
 Com o filtro de grupo, as listas de matérias mostram só as do grupo escolhido.
@@ -154,7 +154,7 @@ O Timer, os avisos e a bandeja seguem um deles: troque com **Usar esta**. No com
 cada horário, um aviso traz o botão "Começar", que já inicia o foco da matéria.
 Ele só chega com o app aberto e pode ser desligado nos Ajustes.
 
-Para recomeçar, **Ajustes > Limpar agenda** esvazia a semanal ou a mensal. Uma cópia fica
+Para recomeçar, **Ajustes > Dados > Limpar agenda** esvazia a semanal ou a mensal. Uma cópia fica
 guardada, e **Restaurar** devolve as sessões sem mexer nas que você marcou depois.
 
 No **Timer**, escolha entre **Matéria livre**, em que você decide o que estudar,
@@ -192,7 +192,7 @@ estudo. Se a ofensiva zerou, aparece apagada.
 
 ## Backup
 
-Em **Ajustes > Backup**, "Exportar" guarda o tempo estudado, as matérias, as
+Em **Ajustes > Dados > Backup**, "Exportar" guarda o tempo estudado, as matérias, as
 metas, os grupos, as descrições, os checklists e a agenda em um arquivo `.json`, e "Importar" soma esse arquivo aos dados atuais. Importar duas
 vezes não duplica nada. Durações, meta e outros ajustes não vão no arquivo, e o
 foco em andamento só entra depois de terminar.
@@ -200,6 +200,9 @@ foco em andamento só entra depois de terminar.
 ## O que conta como estudo
 
 - Só o tempo de foco conta; pausas não.
+- O tempo conta durante o foco. Se o computador desligar de repente, o que já foi estudado
+  volta ao abrir o app, com perda de no máximo um minuto.
+- Um foco que passa da meia-noite conta em cada um dos dois dias.
 - Foco interrompido entra no histórico a partir de 1 minuto, mas não conta como
   pomodoro completo.
 - Trocar de matéria no meio do foco divide o tempo entre as duas.

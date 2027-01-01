@@ -404,6 +404,21 @@ impl Config {
         fits
     }
 
+    /// Troca uma sessão por outra. Se a nova não couber, a antiga fica.
+    pub fn change_slot(&mut self, old: &Slot, new: Slot) -> bool {
+        let slots = self.agenda_mut(old.is_monthly());
+        let Some(at) = slots.iter().position(|s| s == old) else {
+            return false;
+        };
+        let old = slots.remove(at);
+        let monthly = old.is_monthly();
+        let changed = self.add_slot(new);
+        if !changed {
+            self.agenda_mut(monthly).insert(at, old);
+        }
+        changed
+    }
+
     /// Se a matéria aparece com o filtro atual.
     pub fn in_filter(&self, subject: &str) -> bool {
         self.filtro_grupo.is_empty() || self.group_of(subject) == Some(&self.filtro_grupo)
@@ -1051,5 +1066,26 @@ mod tests {
         let config = Config::parse("materia_atual = 'X'\nmaterias = ['A', 'B', 'A']").unwrap();
         assert_eq!(config.materia_atual, "A");
         assert_eq!(config.materias, ["A", "B"]);
+    }
+
+    #[test]
+    fn troca_uma_sessao_sem_perder_a_antiga() {
+        let slot = |start, minutes, subject| Slot::new(0, start, minutes, subject);
+        let mut config = Config {
+            materias: vec!["A".into(), "B".into()],
+            cronograma: vec![slot(480, 60, "A"), slot(600, 60, "B")],
+            ..Config::default()
+        };
+        let before = config.cronograma.clone();
+        let old = before[0].clone();
+        for bad in [slot(570, 60, "A"), slot(480, 60, "C"), slot(1430, 60, "A")] {
+            assert!(!config.change_slot(&old, bad));
+            assert_eq!(config.cronograma, before);
+        }
+        // Pode encostar no próprio horário antigo e trocar de lugar na ordem.
+        assert!(config.change_slot(&old, slot(510, 60, "B")));
+        assert!(config.change_slot(&slot(510, 60, "B"), slot(700, 30, "A")));
+        assert_eq!(config.cronograma, [slot(600, 60, "B"), slot(700, 30, "A")]);
+        assert!(!config.change_slot(&old, slot(0, 30, "A")), "já não existe");
     }
 }

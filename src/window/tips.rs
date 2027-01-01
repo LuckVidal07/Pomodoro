@@ -3,7 +3,7 @@
 use chrono::{Datelike, Local};
 use eframe::egui::{Button, Label, RichText, ScrollArea, Sense, Ui, vec2};
 
-use super::{BUTTON_RADIUS, Window, bold, card, hand, heading, pal};
+use super::{BUTTON_RADIUS, Window, bold, card, fold, hand, heading, pal};
 use crate::i18n::pick;
 use crate::mascot::{Mood, paint_mascot};
 use crate::tips::{SECTIONS, daily, personal};
@@ -22,10 +22,18 @@ impl Window {
                     }
                 });
             }
-            for (title, tips) in SECTIONS {
+            for (i, (title, tips)) in SECTIONS.into_iter().enumerate() {
                 ui.add_space(8.0);
                 card(ui, |ui| {
-                    heading(ui, pick(title));
+                    let open = self.open_tips == Some(i);
+                    let about = tf!("{} dicas", "{} tips", tips.len());
+                    if fold(ui, open, pick(title), &about) {
+                        self.open_tips = (!open).then_some(i);
+                    }
+                    if !open {
+                        return;
+                    }
+                    ui.separator();
                     for tip in tips {
                         ui.add_space(2.0);
                         ui.label(RichText::new(pick(tip.title)).font(bold(15.0)));

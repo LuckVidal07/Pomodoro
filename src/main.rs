@@ -17,6 +17,7 @@ mod icon;
 mod ipc;
 mod logbook;
 mod mascot;
+mod report;
 mod streak;
 mod system;
 mod theme;
@@ -163,7 +164,27 @@ fn run_tray() -> Result<(), Box<dyn Error>> {
     // A trava vale enquanto `_lock` existir; o sistema a solta se o app cair.
     let _lock = lock_single_instance()?;
     logbook::start(t!("bandeja", "tray"));
-    let history = History::load(&history_path())?;
+    let mut history = History::load(&history_path())?;
+    match history.recover() {
+        Ok(Some(record)) => {
+            let (time, subject) = (format_duration(record.seconds), record.subject);
+            log::info!(
+                "{}",
+                tf!(
+                    "Foco recuperado: {time} de {subject}",
+                    "Focus recovered: {time} of {subject}"
+                )
+            );
+        }
+        Ok(None) => {}
+        Err(e) => log::error!(
+            "{}",
+            tf!(
+                "Não consegui recuperar o foco: {e}",
+                "Could not recover the focus: {e}"
+            )
+        ),
+    }
 
     let (tx, rx) = mpsc::channel();
     let windows = Windows::listen(tx.clone())?;

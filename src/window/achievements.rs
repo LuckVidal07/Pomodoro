@@ -5,7 +5,7 @@ use eframe::egui::{
 };
 use eframe::egui::{Stroke, Ui, pos2, vec2};
 
-use super::{Window, bold, card, hand, heading, meter, pal};
+use super::{Window, bold, card, hand, heading, meter, pal, segments};
 use crate::achievements::{HOUR_MEDALS, Mastery, earned, hours, streak_medals};
 use crate::app::count;
 use crate::history::format_duration;
@@ -24,8 +24,16 @@ impl Window {
         ScrollArea::vertical()
             .id_salt("achievements_tab")
             .show(ui, |ui| {
-                card(ui, |ui| self.mastery(ui, total));
+                let names = [t!("Maestria", "Mastery"), t!("Medalhas", "Medals")];
+                if let Some(i) = segments(ui, &names, usize::from(self.medals)) {
+                    self.medals = i == 1;
+                }
                 ui.add_space(8.0);
+                let s = &self.state;
+                if !self.medals {
+                    card(ui, |ui| self.mastery(ui, total));
+                    return;
+                }
                 card(ui, |ui| {
                     let best = s.streak.best;
                     medals(
@@ -52,7 +60,7 @@ impl Window {
     fn mastery(&self, ui: &mut Ui, total: u64) {
         title(
             ui,
-            t!("Maestria", "Mastery"),
+            t!("Nível em cada matéria", "Level in each subject"),
             &tf!("{} no total", "{} in total", format_duration(total)),
         );
         // As já estudadas, inclusive as que saíram da lista, e depois as outras.

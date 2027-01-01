@@ -36,8 +36,19 @@ impl Record {
     }
 
     fn parse(line: &str) -> Option<Self> {
-        let mut fields = line.trim_end().splitn(4, ',');
-        let end = NaiveDateTime::parse_from_str(fields.next()?, TIME_FORMAT).ok()?;
+        // Planilhas em português salvam com ";" e datas como "31/12/2026 10:48".
+        let separator = line.chars().find(|c| matches!(c, ',' | ';'))?;
+        let mut fields = line.trim_end().splitn(4, separator);
+        let date = fields.next()?;
+        let formats = [
+            TIME_FORMAT,
+            "%Y-%m-%d %H:%M",
+            "%d/%m/%Y %H:%M:%S",
+            "%d/%m/%Y %H:%M",
+        ];
+        let end = formats
+            .iter()
+            .find_map(|f| NaiveDateTime::parse_from_str(date, f).ok())?;
         let seconds = fields.next()?.parse().ok()?;
         let completed = fields.next()? == "sim";
         let raw = fields.next()?;
@@ -62,21 +73,51 @@ pub struct Summary {
     pub by_subject: Vec<(String, u64)>,
 }
 
+impl Summary {
+    /// Soma os registros do período, com as duas datas incluídas.
+    pub fn of<'a>(
+        records: impl Iterator<Item = &'a Record>,
+        from: NaiveDate,
+        to: NaiveDate,
+    ) -> Self {
+        let mut summary = Self::default();
+        for r in records.filter(|r| (from..=to).contains(&r.end.date())) {
+            summary.seconds += r.seconds;
+            summary.pomodoros += usize::from(r.completed);
+            match summary.by_subject.iter_mut().find(|(s, _)| *s == r.subject) {
+                Some((_, total)) => *total += r.seconds,
+                None => summary.by_subject.push((r.subject.clone(), r.seconds)),
+            }
+        }
+        summary.by_subject.sort_by_key(|s| std::cmp::Reverse(s.1));
+        summary
+    }
+}
+
 pub struct History {
     path: PathBuf,
     records: Vec<Record>,
+    /// O foco em andamento, que ainda pode crescer. Entra nos totais.
+    pending: Option<Record>,
+    /// Não couberam no disco ainda. A próxima gravação tenta de novo.
+    unsaved: Vec<Record>,
 }
 
 impl History {
     pub fn load(path: &Path) -> io::Result<Self> {
-        let text = match fs::read_to_string(path) {
-            Ok(text) => text,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(e),
         };
+        // Salvo por uma planilha no Windows, o arquivo pode vir em Latin-1.
+        let text = String::from_utf8(bytes)
+            .unwrap_or_else(|e| e.as_bytes().iter().map(|b| char::from(*b)).collect());
         Ok(Self {
             path: path.into(),
             records: text.lines().filter_map(Record::parse).collect(),
+            pending: None,
+            unsaved: Vec::new(),
         })
     }
 
@@ -93,9 +134,91 @@ impl History {
         // O arquivo não guarda frações de segundo. Sem isto, um registro na
         // memória pareceria diferente dele mesmo lido de um backup.
         record.end = record.end.with_nanosecond(0).unwrap_or(record.end);
-        let result = self.append(std::slice::from_ref(&record));
+        self.unsaved.push(record.clone());
         self.records.push(record);
-        result
+        self.pending = None;
+        self.retry()?;
+        self.forget_checkpoint();
+        Ok(())
+    }
+
+    /// Grava o que uma falha anterior, como disco cheio, deixou para trás.
+    pub fn retry(&mut self) -> io::Result<()> {
+        if !self.unsaved.is_empty() {
+            self.append(&self.unsaved)?;
+            self.unsaved.clear();
+        }
+        Ok(())
+    }
+
+    fn checkpoint(&self) -> PathBuf {
+        self.path.with_file_name("foco-em-andamento.csv")
+    }
+
+    fn forget_checkpoint(&self) {
+        let _ = fs::remove_file(self.checkpoint());
+    }
+
+    /// Atualiza o foco em andamento. A cada minuto ele vai para o disco, para
+    /// uma queda de energia não apagar o que já foi estudado.
+    pub fn set_pending(&mut self, pending: Option<Record>) -> io::Result<()> {
+        let minutes = |r: &Option<Record>| r.as_ref().map(|r| (r.subject.clone(), r.seconds / 60));
+        let changed = minutes(&pending) != minutes(&self.pending);
+        self.pending = pending;
+        if !changed {
+            return Ok(());
+        }
+        let Some(record) = &self.pending else {
+            self.forget_checkpoint();
+            return Ok(());
+        };
+        self.ensure_file()?;
+        let path = self.checkpoint();
+        let temp = path.with_extension("tmp");
+        fs::write(&temp, record.to_line() + "\n")?;
+        fs::rename(temp, path)
+    }
+
+    /// Recupera o foco que estava em andamento se o app não fechou direito.
+    /// Só o app da bandeja pode chamar: para os outros, o foco ainda corre.
+    pub fn recover(&mut self) -> io::Result<Option<Record>> {
+        let Ok(text) = fs::read_to_string(self.checkpoint()) else {
+            return Ok(None);
+        };
+        let record = text.lines().find_map(Record::parse);
+        // Se a queda foi logo depois de gravar o foco, ele já está aqui.
+        let saved = |r: &Record| self.records.iter().any(|old| old.end >= r.end);
+        match record.filter(|r| !saved(r)) {
+            Some(record) => {
+                self.add(record.clone())?;
+                Ok(Some(record))
+            }
+            None => {
+                self.forget_checkpoint();
+                Ok(None)
+            }
+        }
+    }
+
+    /// Segundos do foco em andamento.
+    pub fn pending_seconds(&self) -> u64 {
+        self.pending.as_ref().map_or(0, |r| r.seconds)
+    }
+
+    /// Tira o foco em andamento dos totais, mas mantém a cópia em disco até
+    /// ele ser gravado.
+    pub fn drop_pending(&mut self) {
+        self.pending = None;
+    }
+
+    #[cfg(test)]
+    pub fn push(&mut self, record: Record) {
+        self.records.push(record);
+    }
+
+    /// Todos os registros, com o foco em andamento no fim.
+    pub fn with_pending(&self) -> impl Iterator<Item = &Record> {
+        self.records.iter().chain(&self.pending)
     }
 
     /// Junta registros de um backup, pulando os que já existem. Devolve os
@@ -155,20 +278,12 @@ impl History {
 
     /// Resumo do período, com as duas datas incluídas.
     pub fn summary(&self, from: NaiveDate, to: NaiveDate) -> Summary {
-        let mut summary = Summary::default();
-        for r in &self.records {
-            if !(from..=to).contains(&r.end.date()) {
-                continue;
-            }
-            summary.seconds += r.seconds;
-            summary.pomodoros += usize::from(r.completed);
-            match summary.by_subject.iter_mut().find(|(s, _)| *s == r.subject) {
-                Some((_, total)) => *total += r.seconds,
-                None => summary.by_subject.push((r.subject.clone(), r.seconds)),
-            }
-        }
-        summary.by_subject.sort_by_key(|s| std::cmp::Reverse(s.1));
-        summary
+        Summary::of(self.with_pending(), from, to)
+    }
+
+    /// Resumo de um dia sem o foco em andamento.
+    pub fn finished(&self, day: NaiveDate) -> Summary {
+        Summary::of(self.records.iter(), day, day)
     }
 
     /// Tempo de cada matéria em todo o histórico, da mais para a menos estudada.
@@ -182,8 +297,7 @@ impl History {
 
     /// Segundos estudados de uma matéria, desde uma data ou em todo o histórico.
     pub fn studied(&self, subject: &str, since: Option<NaiveDate>) -> u64 {
-        self.records
-            .iter()
+        self.with_pending()
             .filter(|r| r.subject == subject && since.is_none_or(|d| r.end.date() >= d))
             .map(|r| r.seconds)
             .sum()
@@ -226,6 +340,8 @@ mod tests {
         History {
             path: PathBuf::new(),
             records,
+            pending: None,
+            unsaved: Vec::new(),
         }
     }
 
@@ -234,6 +350,22 @@ mod tests {
         let r = record(1, 1500, true, "Circuitos, \"CA\" e CC");
         assert_eq!(Record::parse(&r.to_line()), Some(r));
         assert_eq!(Record::parse(HEADER), None);
+    }
+
+    #[test]
+    fn le_o_arquivo_salvo_por_uma_planilha() {
+        let expected = Some(record(1, 1500, true, "Física; ótica"));
+        for line in [
+            "2026-03-01 14:30:00,1500,sim,Física; ótica",
+            "01/03/2026 14:30;1500;sim;\"Física; ótica\"",
+        ] {
+            assert_eq!(Record::parse(line), expected, "{line}");
+        }
+        let path = std::env::temp_dir().join(format!("pomodoro-latin1-{}", std::process::id()));
+        fs::write(&path, b"01/03/2026 14:30;1500;sim;F\xedsica\r\n").unwrap();
+        let history = History::load(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        assert_eq!(history.records, [record(1, 1500, true, "Física")]);
     }
 
     #[test]
@@ -248,6 +380,23 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!(reloaded.records, h.records);
         assert_eq!(text.matches(HEADER).count(), 1);
+    }
+
+    #[test]
+    fn o_que_nao_foi_gravado_entra_depois() {
+        let dir = std::env::temp_dir().join(format!("pomodoro-disco-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("historico.csv");
+        let mut h = History::load(&path).unwrap();
+        // Uma pasta no lugar do arquivo impede a gravação.
+        fs::create_dir(&path).unwrap();
+        assert!(h.add(record(1, 1500, true, "Física")).is_err());
+        assert!(h.retry().is_err());
+        fs::remove_dir(&path).unwrap();
+        h.add(record(2, 60, false, "Física")).unwrap();
+        h.retry().unwrap();
+        assert_eq!(History::load(&path).unwrap().records, h.records);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -275,6 +424,33 @@ mod tests {
         assert_eq!((first.len(), second.len()), (3, 0));
         assert_eq!(h.records.len(), 4);
         assert_eq!(reloaded.records, h.records);
+    }
+
+    #[test]
+    fn foco_em_andamento_sobrevive_a_uma_queda() {
+        let dir = std::env::temp_dir().join(format!("pomodoro-queda-{}", std::process::id()));
+        let path = dir.join("historico.csv");
+        let open = || History::load(&path).unwrap();
+        let mut h = open();
+        h.add(record(1, 1500, true, "Física")).unwrap();
+        h.set_pending(Some(record(2, 600, false, "Física")))
+            .unwrap();
+        assert_eq!(h.studied("Física", None), 2100);
+        assert_eq!(h.finished(day(2)).seconds, 0);
+        // O app caiu: ao abrir de novo, o foco volta uma vez só.
+        let mut h = open();
+        assert_eq!(h.recover().unwrap(), Some(record(2, 600, false, "Física")));
+        assert_eq!(h.recover().unwrap(), None);
+        assert_eq!(open().records.len(), 2);
+        // Caiu depois de gravar o foco e antes de apagar a cópia.
+        h.set_pending(Some(record(3, 600, false, "Física")))
+            .unwrap();
+        let copy = fs::read(h.checkpoint()).unwrap();
+        h.add(record(3, 700, true, "Física")).unwrap();
+        assert!(!h.checkpoint().exists());
+        fs::write(h.checkpoint(), copy).unwrap();
+        assert_eq!(open().recover().unwrap(), None);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

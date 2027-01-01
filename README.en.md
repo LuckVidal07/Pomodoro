@@ -31,7 +31,7 @@ session:
 
 1. Copy the [ready-made request](docs/schedule-with-ai.md#the-request) and fill in your goal and free hours.
 2. Save the answer as `schedule.json`.
-3. In the app, use **Settings > Backup > Import**.
+3. In the app, use **Settings > Data > Backup > Import**.
 
 The [full guide](docs/schedule-with-ai.md) covers each step and what to check in the plan.
 
@@ -41,9 +41,9 @@ The data in these pictures is made up.
 
 <table>
 <tr>
+<td align="center" width="33%"><img src="docs/imagens/en/relatorios.png" alt="Weekly report with total, average per day and chart"><br><b>Reports</b><br>Study time per week, month and year</td>
 <td align="center" width="33%"><img src="docs/imagens/en/checklist.png" alt="Biology checklist open in the Timer"><br><b>Checklist</b><br>The items of each subject, with optional hours</td>
 <td align="center" width="33%"><img src="docs/imagens/en/conquistas.png" alt="Achievements tab with the level of six subjects"><br><b>Achievements</b><br>Levels by study time, plus medals</td>
-<td align="center" width="33%"><img src="docs/imagens/en/dicas.png" alt="Tips tab with the tip of the day"><br><b>Tips</b><br>Study techniques and a tip for you</td>
 </tr>
 </table>
 
@@ -76,7 +76,7 @@ To build on Linux with [Rust](https://rustup.rs) 1.89 or newer, run
 ## Language
 
 English and Portuguese. The app starts in your system language. To change it, use
-**Settings > Idioma / Language** or, in the tray, **Options > Idioma / Language**.
+**Settings > General > Idioma / Language** or, in the tray, **Options > Idioma / Language**.
 Your subject names are not translated.
 
 ## Use
@@ -112,7 +112,7 @@ Colors follow the KDE or Windows color scheme, light or dark.
 - **Schedule**: plan your week, or a whole month with dated sessions and their
   content, and get a reminder at each time slot. In **Follow
   schedule** mode, the subject changes by itself.
-  **Settings > Clear schedule** empties it and keeps a copy you can restore.
+  **Settings > Data > Clear schedule** empties it and keeps a copy you can restore.
 - **Streak**: each day with at least 1 minute of focus counts. Every 7 days in a
   row earn a freeze (up to 2), used automatically on a day without study.
 - **Achievements**: a mastery level for each subject, plus streak and time medals.

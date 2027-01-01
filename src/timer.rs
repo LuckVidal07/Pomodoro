@@ -167,8 +167,10 @@ impl Timer {
 
     /// Aplica novas durações. Uma etapa em andamento mantém a duração antiga.
     pub fn set_durations(&mut self, durations: Durations) {
+        let changed = self.durations != durations;
         self.durations = durations;
-        if self.is_fresh() {
+        // Sem mudança, um "+5 min" dado antes de iniciar continua valendo.
+        if changed && self.is_fresh() {
             self.restart();
         }
     }
@@ -263,6 +265,9 @@ mod tests {
         let mut t = Timer::new(durations());
         t.set_durations(longer);
         assert_eq!(t.remaining(t0), 50 * MIN);
+        t.extend(5 * MIN);
+        t.set_durations(longer);
+        assert_eq!(t.remaining(t0), 55 * MIN);
 
         let mut t = Timer::new(durations());
         t.start(t0);

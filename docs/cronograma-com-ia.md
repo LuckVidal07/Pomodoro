@@ -13,7 +13,7 @@ uma IA, como Claude, ChatGPT ou Gemini, e importar a resposta de uma vez.
    "comece mais cedo no sábado".
 4. Salve só o código, da primeira `{` até a última `}`, em um arquivo chamado
    `cronograma.json`.
-5. No app, abra **Ajustes > Backup > Importar** e escolha o arquivo.
+5. No app, abra **Ajustes > Dados > Backup > Importar** e escolha o arquivo.
 6. Em **Agenda**, abra **Mensal** (ou **Semanal**) e clique em **Usar esta**, se o botão
    aparecer.
 7. No **Timer**, ligue **Seguir agenda**. A matéria passa a mudar sozinha a cada horário.
@@ -100,4 +100,4 @@ os horários não se sobrepõem e se o JSON é válido.
 | "Não consegui importar" | O arquivo tem texto além do JSON ou um valor inválido. Mostre a mensagem à IA e peça a correção |
 | Faltaram sessões | Elas caíam em cima de outro horário já marcado. Peça à IA para separar os horários |
 | O Timer não mostra o plano | Clique em **Usar esta** na agenda importada e ligue **Seguir agenda** |
-| Quer recomeçar | **Ajustes > Limpar agenda**. Uma cópia fica guardada para restaurar |
+| Quer recomeçar | **Ajustes > Dados > Limpar agenda**. Uma cópia fica guardada para restaurar |

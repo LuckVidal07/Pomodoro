@@ -1,5 +1,21 @@
 ## Novidades
 
+**1.8.0**: o app inteiro está mais organizado. Os Ajustes têm quatro seções (Ritmo, Matérias,
+Geral e Dados), e cada matéria abre ao clicar. Conquistas separa maestria e medalhas, e as
+Dicas abrem por assunto. No Timer, a matéria fica em um quadro próprio. Na Agenda,
+cada sessão tem o seu bloco, o formulário só aparece em **Adicionar sessão**, e um lápis
+altera matéria, dia, horário, duração e conteúdo.
+
+- **Progresso** ganhou relatórios por semana, mês e ano, com média por dia, comparação com o
+  período anterior, quanto da agenda foi cumprido e as sessões gravadas.
+- O tempo de hoje, as metas e os relatórios crescem durante o foco, não só no fim.
+- Um foco em andamento não se perde mais se o computador desligar de repente.
+- Um foco que passa da meia-noite conta em cada um dos dois dias.
+- A bandeja mostra os mesmos totais e opções da janela, e **Gerenciar matérias** abre direto
+  na seção certa.
+- Se o disco estiver cheio, o foco é gravado assim que houver espaço, e o histórico salvo por
+  uma planilha em português continua sendo lido.
+
 **1.7.0**: tela Sobre renovada, com o mascote conversando (clique nele) e um cafezinho na
 doação. O Pix só aparece ao clicar em **Doar**. As animações ficaram mais suaves.
 
@@ -68,6 +84,23 @@ O instalador do Windows não tem assinatura paga, então o SmartScreen pode avis
 que o app não é conhecido: **Mais informações > Executar assim mesmo**.
 
 ## What's new
+
+**1.8.0**: the whole app is tidier. Settings has four sections (Pace, Subjects, General and
+Data), and each subject opens with a click. Achievements separates mastery and medals, and
+Tips open by topic. In the Timer, the subject has its own card. In the Schedule,
+each session has its own block, the form only shows up in **Add session**, and a pencil
+changes its subject, day, time, length and content.
+
+- **Progress** now has weekly, monthly and yearly reports, with the average per day, a
+  comparison with the previous period, how much of the schedule was kept and the recorded
+  sessions.
+- Today's time, goals and reports grow during the focus, not only at the end.
+- A focus in progress is no longer lost if the computer shuts down suddenly.
+- A focus that goes past midnight counts on each of the two days.
+- The tray shows the same totals and options as the window, and **Manage subjects** opens the
+  right section.
+- If the disk is full, the focus is saved as soon as there is room, and a history saved by a
+  spreadsheet with semicolons is still read.
 
 **1.7.0**: refreshed About screen, with a talking mascot (click on it) and a coffee for
 donations. The Pix code only shows up when you click **Donate**. The animations are gentler.
