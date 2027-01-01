@@ -13,6 +13,9 @@ use windows_registry::CURRENT_USER;
 use windows_sys::Win32::Foundation::CloseHandle;
 use windows_sys::Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
 use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_FILENAME, SND_NODEFAULT};
+use windows_sys::Win32::System::Com::{
+    COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
+};
 use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 use windows_sys::Win32::System::Threading::{
     CREATE_NEW_PROCESS_GROUP, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -22,7 +25,10 @@ use windows_sys::Win32::UI::Controls::Dialogs::{
     CommDlgExtendedError, GetOpenFileNameW, GetSaveFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST,
     OFN_HIDEREADONLY, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
-use windows_sys::Win32::UI::Shell::ShellExecuteW;
+use windows_sys::Win32::UI::Shell::{
+    BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOW, SHBrowseForFolderW,
+    SHGetPathFromIDListEx, ShellExecuteW,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, FindWindowExW, GetWindowThreadProcessId, IsIconic,
     SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
@@ -200,6 +206,37 @@ pub fn ask_file(save: Option<&str>) -> Result<Option<PathBuf>, String> {
         }
     }
     Ok(Some(PathBuf::from(text(&file))))
+}
+
+/// Pergunta uma pasta. `None` se a pessoa desistiu.
+pub fn ask_folder() -> Result<Option<PathBuf>, String> {
+    let title = wide(t!(
+        "Escolha uma pasta do OneDrive, do Google Drive ou parecida",
+        "Choose a folder in OneDrive, Google Drive or similar"
+    ));
+    let mut path = vec![0_u16; 32 * 1024];
+    // SAFETY: o título e o caminho vivem até o fim do bloco, o tamanho
+    // informado é o de `path`, e a lista devolvida é solta uma vez só.
+    let found = unsafe {
+        // O diálogo precisa do COM nesta thread, que só existe para ele.
+        let com = CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32);
+        let info = BROWSEINFOW {
+            lpszTitle: title.as_ptr(),
+            ulFlags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE,
+            ..zeroed()
+        };
+        let list = SHBrowseForFolderW(&info);
+        let found = !list.is_null()
+            && SHGetPathFromIDListEx(list, path.as_mut_ptr(), path.len() as u32, 0) != 0;
+        if !list.is_null() {
+            CoTaskMemFree(list.cast());
+        }
+        if com >= 0 {
+            CoUninitialize();
+        }
+        found
+    };
+    Ok(found.then(|| PathBuf::from(text(&path))))
 }
 
 /// O texto até o primeiro zero.

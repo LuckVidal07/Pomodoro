@@ -197,6 +197,20 @@ metas, os grupos, as descrições, os checklists e a agenda em um arquivo `.json
 vezes não duplica nada. Durações, meta e outros ajustes não vão no arquivo, e o
 foco em andamento só entra depois de terminar.
 
+## Sincronizar computadores
+
+Instale o app em cada computador e, em **Ajustes > Dados > Sincronizar computadores**,
+escolha a mesma pasta: do Google Drive, do Dropbox, do OneDrive ou do Syncthing. É o programa
+da nuvem que leva os arquivos; o app não usa internet nem conta.
+
+- O tempo estudado e os itens feitos do checklist passam sozinhos, a cada minuto e ao fechar.
+- Matérias, checklists e agenda novos só vêm ao clicar em **Trazer matérias e agenda**.
+- Cada computador grava só o próprio arquivo, então não há conflito nem tempo repetido.
+- Apagar um registro em um computador não o apaga nos outros, e ele volta na próxima troca.
+- Durações, meta diária e outros ajustes ficam em cada computador.
+
+Os arquivos não têm senha: quem abre a pasta vê suas matérias e horários de estudo.
+
 ## O que conta como estudo
 
 - Só o tempo de foco conta; pausas não.
@@ -206,6 +220,8 @@ foco em andamento só entra depois de terminar.
 - Foco interrompido entra no histórico a partir de 1 minuto, mas não conta como
   pomodoro completo.
 - Trocar de matéria no meio do foco divide o tempo entre as duas.
+- No checklist do Timer ou da bandeja, você pode escolher um item para receber também o tempo
+  do foco. É opcional, e o total da matéria não muda. Remover o item não apaga as horas.
 - Com o PC suspenso, o relógio para.
 
 ## Arquivos

@@ -1,5 +1,6 @@
 //! Histórico de estudo em CSV, que abre em qualquer planilha.
 
+use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -9,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::streak::Streak;
 
-const HEADER: &str = "fim,segundos,pomodoro_completo,materia";
+const HEADER: &str = "fim,segundos,pomodoro_completo,materia,item";
 const TIME_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -22,17 +23,25 @@ pub struct Record {
     pub completed: bool,
     #[serde(rename = "materia")]
     pub subject: String,
+    /// O item do checklist estudado. Vazio se nenhum foi escolhido.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub item: String,
 }
 
 impl Record {
     fn to_line(&self) -> String {
-        format!(
-            "{},{},{},\"{}\"",
+        let quoted = |text: &str| format!("\"{}\"", text.replace('"', "\"\""));
+        let mut line = format!(
+            "{},{},{},{}",
             self.end.format(TIME_FORMAT),
             self.seconds,
             if self.completed { "sim" } else { "nao" },
-            self.subject.replace('"', "\"\"")
-        )
+            quoted(&self.subject)
+        );
+        if !self.item.is_empty() {
+            line += &format!(",{}", quoted(&self.item));
+        }
+        line
     }
 
     fn parse(line: &str) -> Option<Self> {
@@ -51,18 +60,46 @@ impl Record {
             .find_map(|f| NaiveDateTime::parse_from_str(date, f).ok())?;
         let seconds = fields.next()?.parse().ok()?;
         let completed = fields.next()? == "sim";
-        let raw = fields.next()?;
-        let subject = match raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-            Some(inner) => inner.replace("\"\"", "\""),
-            None => raw.to_string(),
-        };
+        let (subject, rest) = take_text(fields.next()?, separator);
+        let (item, _) = take_text(rest, separator);
         Some(Self {
             end,
             seconds,
             completed,
             subject,
+            item,
         })
     }
+}
+
+/// O primeiro texto de uma linha, com ou sem aspas, e o que vem depois dele.
+fn take_text(raw: &str, separator: char) -> (String, &str) {
+    let Some(body) = raw.strip_prefix('"') else {
+        let (text, rest) = raw.split_once(separator).unwrap_or((raw, ""));
+        return (text.into(), rest);
+    };
+    let mut text = String::new();
+    let mut chars = body.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        if c != '"' {
+            text.push(c);
+        } else if chars.next_if(|(_, c)| *c == '"').is_some() {
+            text.push('"');
+        } else {
+            let rest = &body[i + 1..];
+            return (text, rest.strip_prefix(separator).unwrap_or(""));
+        }
+    }
+    // Aspas que não fecham: o texto é a linha como está.
+    (raw.into(), "")
+}
+
+/// Tempo estudado de um item do checklist.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ItemTime {
+    pub subject: String,
+    pub item: String,
+    pub seconds: u64,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -162,7 +199,10 @@ impl History {
     /// Atualiza o foco em andamento. A cada minuto ele vai para o disco, para
     /// uma queda de energia não apagar o que já foi estudado.
     pub fn set_pending(&mut self, pending: Option<Record>) -> io::Result<()> {
-        let minutes = |r: &Option<Record>| r.as_ref().map(|r| (r.subject.clone(), r.seconds / 60));
+        let minutes = |r: &Option<Record>| {
+            r.as_ref()
+                .map(|r| (r.subject.clone(), r.item.clone(), r.seconds / 60))
+        };
         let changed = minutes(&pending) != minutes(&self.pending);
         self.pending = pending;
         if !changed {
@@ -187,7 +227,14 @@ impl History {
         };
         let record = text.lines().find_map(Record::parse);
         // Se a queda foi logo depois de gravar o foco, ele já está aqui.
-        let saved = |r: &Record| self.records.iter().any(|old| old.end >= r.end);
+        // Outros podem ser mais novos: vêm de outro computador.
+        let saved = |r: &Record| {
+            self.records.iter().any(|old| {
+                old.end >= r.end
+                    && old.seconds >= r.seconds
+                    && (&old.subject, &old.item) == (&r.subject, &r.item)
+            })
+        };
         match record.filter(|r| !saved(r)) {
             Some(record) => {
                 self.add(record.clone())?;
@@ -303,6 +350,24 @@ impl History {
             .sum()
     }
 
+    /// Tempo de cada item estudado, com o foco em andamento.
+    pub fn items(&self) -> Vec<ItemTime> {
+        let mut times: Vec<ItemTime> = Vec::new();
+        let mut places = HashMap::new();
+        for r in self.with_pending().filter(|r| !r.item.is_empty()) {
+            let place = *places.entry((&r.subject, &r.item)).or_insert_with(|| {
+                times.push(ItemTime {
+                    subject: r.subject.clone(),
+                    item: r.item.clone(),
+                    seconds: 0,
+                });
+                times.len() - 1
+            });
+            times[place].seconds += r.seconds;
+        }
+        times
+    }
+
     pub fn streak(&self, today: NaiveDate) -> Streak {
         let studied = self.records.iter().map(|r| r.end.date()).collect();
         Streak::new(&studied, today)
@@ -333,6 +398,7 @@ mod tests {
             seconds,
             completed,
             subject: subject.into(),
+            item: String::new(),
         }
     }
 
@@ -343,6 +409,25 @@ mod tests {
             pending: None,
             unsaved: Vec::new(),
         }
+    }
+
+    #[test]
+    fn linha_csv_guarda_o_item() {
+        let mut r = record(1, 1500, true, "Circuitos, \"CA\" e CC");
+        // Sem item, a linha continua igual à das versões anteriores.
+        assert_eq!(r.to_line().matches(',').count(), 4);
+        r.item = "Fasores: \"10 + j7,54\", módulo; fase".into();
+        assert_eq!(Record::parse(&r.to_line()), Some(r.clone()));
+        r.subject = "Física".into();
+        r.item = "Ondas".into();
+        for line in [
+            "01/03/2026 14:30;1500;sim;Física;Ondas",
+            "2026-03-01 14:30:00,1500,sim,\"Física\",Ondas",
+        ] {
+            assert_eq!(Record::parse(line), Some(r.clone()), "{line}");
+        }
+        r.item.clear();
+        assert_eq!(Record::parse("01/03/2026 14:30;1500;sim;Física;"), Some(r));
     }
 
     #[test]

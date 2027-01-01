@@ -3,7 +3,8 @@
 use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{Sender, channel};
+use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use chrono::{Local, NaiveDate, NaiveDateTime, Timelike};
@@ -16,10 +17,11 @@ use crate::config::{Config, Item, PRESETS, clean_subject, shorten};
 use crate::history::{History, Record, format_duration};
 use crate::i18n::{self, Language, pick};
 use crate::icon::{self, Glyph, Look};
-use crate::ipc::{GoalProgress, Request, Snapshot, Tab};
+use crate::ipc::{GoalProgress, Request, Snapshot, Tab, item_seconds};
 use crate::logbook;
 use crate::report::{Period, Report};
 use crate::streak::{Streak, monday_of};
+use crate::sync::{Found, Job, Outcome, Sync};
 use crate::system;
 use crate::theme::Watcher;
 use crate::timer::{Phase, Timer};
@@ -34,6 +36,9 @@ const EXTRA: Duration = Duration::from_secs(5 * 60);
 
 /// O laço principal chama `tick` a cada segundo: mais que isso é PC suspenso.
 const SLEEP_GAP: Duration = Duration::from_secs(20);
+
+/// Quanto a saída espera pela pasta de sincronização.
+const QUIT_LIMIT: Duration = Duration::from_secs(2);
 
 const REMINDER_HOUR: u32 = 20;
 
@@ -50,6 +55,8 @@ pub enum Cmd {
     Window(Request),
     ExportTo(PathBuf),
     ImportFrom(PathBuf),
+    SyncFolder(PathBuf),
+    Synced(Box<Outcome>),
     OpenWindow(Tab),
     /// Abre a janela ou, se já estiver aberta, traz para a frente.
     ShowWindow,
@@ -85,6 +92,7 @@ pub struct App {
     report: (Period, u32),
     /// Último ícone desenhado, reaproveitado enquanto nada muda.
     drawn: RefCell<Option<(Look, Vec<Icon>)>>,
+    sync: Sync,
 }
 
 impl App {
@@ -107,6 +115,7 @@ impl App {
             day: Local::now().date_naive(),
             report: (Period::Week, 0),
             drawn: RefCell::new(None),
+            sync: Sync::new(),
         };
         if app.config_path.exists() {
             app.reload_config();
@@ -138,6 +147,7 @@ impl App {
         self.remind_streak(local);
         self.remind_agenda(local);
         self.follow_agenda();
+        self.sync(now);
     }
 
     /// O estudo feito antes da meia-noite pertence ao dia que acabou.
@@ -159,6 +169,7 @@ impl App {
             seconds: pending.as_secs(),
             completed: false,
             subject: self.config.materia_atual.clone(),
+            item: self.config.focus_item().into(),
         });
         // Uma falha de gravação já foi avisada: aqui só tenta de novo, sem
         // repetir o aviso.
@@ -271,11 +282,14 @@ impl App {
             Cmd::Window(request) => self.handle_window(request),
             Cmd::ExportTo(path) => self.export(&path),
             Cmd::ImportFrom(path) => self.import(&path),
+            Cmd::SyncFolder(path) => self.set_sync_folder(path.to_string_lossy().into()),
+            Cmd::Synced(outcome) => self.synced(*outcome),
             // Tratados no laço principal.
             Cmd::OpenWindow(_) | Cmd::ShowWindow | Cmd::Refresh => {}
             Cmd::Quit => {
                 self.credit_partial(Instant::now());
                 let _ = self.history.retry();
+                self.sync_before_quitting();
             }
         }
     }
@@ -330,12 +344,13 @@ impl App {
                 self.save_config();
             }
             Request::CheckItem(subject, text, done) => {
-                self.config.check_item(&subject, &text, done);
-                self.save_config();
+                self.change_items(|config| config.check_item(&subject, &text, done));
             }
             Request::RemoveItem(subject, text) => {
-                self.config.remove_item(&subject, &text);
-                self.save_config();
+                self.change_items(|config| config.remove_item(&subject, &text));
+            }
+            Request::FocusItem(subject, text) => {
+                self.change_items(|config| config.set_focus_item(&subject, &text));
             }
             Request::SetItemHours(subject, text, hours) => {
                 self.config.set_item_hours(&subject, &text, hours);
@@ -378,6 +393,10 @@ impl App {
                 let name = format!("pomodoro-{}.json", Local::now().format("%Y-%m-%d"));
                 system::choose_file(Some(name), self.tx.clone());
             }
+            Request::ChooseSyncFolder => system::choose_folder(self.tx.clone()),
+            Request::SyncNow => self.sync.soon(),
+            Request::BringLists => self.sync.bring(),
+            Request::StopSync => self.set_sync_folder(String::new()),
             Request::Import => system::choose_file(None, self.tx.clone()),
         }
     }
@@ -435,10 +454,12 @@ impl App {
             week_subjects: week.by_subject,
             focus_seconds: self.history.pending_seconds(),
             report: Report::new(&self.history, &self.config, period, back, today),
+            items: self.history.items(),
             streak: self.history.streak(today),
             mastery: self.history.all_subjects(),
             goals: self.goals(),
             cleared: self.cleared.clone(),
+            sync: self.sync.status(),
         }
     }
 
@@ -589,6 +610,7 @@ impl App {
             seconds: elapsed.saturating_sub(self.credited).as_secs(),
             completed,
             subject: self.config.materia_atual.clone(),
+            item: self.config.focus_item().into(),
         };
         self.credited = elapsed;
         if let Err(e) = self.history.add(record) {
@@ -600,6 +622,104 @@ impl App {
                 &e.to_string(),
             );
         }
+        self.sync.soon();
+    }
+
+    // --- Sincronização ---
+
+    /// Troca arquivos com a pasta em outra thread: se ela for lenta, o timer
+    /// não espera.
+    fn sync(&mut self, now: Instant) {
+        if !self.sync.is_due(&self.config.pasta_sincronia, now) {
+            return;
+        }
+        if let Some(job) = self.sync_job() {
+            let tx = self.tx.clone();
+            thread::spawn(move || {
+                let _ = tx.send(Cmd::Synced(Box::new(job.run())));
+            });
+        }
+    }
+
+    fn sync_job(&mut self) -> Option<Job> {
+        let backup = Backup::new(self.config.clone(), self.history.records().to_vec());
+        let data = self.history.path().parent().unwrap_or(Path::new("."));
+        self.sync.job(backup, data)
+    }
+
+    fn synced(&mut self, outcome: Outcome) {
+        let all = outcome.all;
+        let Some(found) = self.sync.finish(outcome) else {
+            return;
+        };
+        match self.absorb(&found) {
+            Ok(0) => {}
+            Ok(new) => log::info!(
+                "{}",
+                tf!(
+                    "Sincronização: {new} registros novos",
+                    "Sync: {new} new records"
+                )
+            ),
+            // Sem marcar como lidos, para tentar de novo.
+            Err(e) => return self.sync.fail(e),
+        }
+        if all {
+            for (_, backup) in &found.files {
+                self.add_backup(backup.clone());
+            }
+        }
+        self.sync.done(found, Local::now().naive_local());
+    }
+
+    /// Soma o tempo e as marcas do checklist. Devolve quantos registros entraram.
+    fn absorb(&mut self, found: &Found) -> Result<usize, String> {
+        let mut new = 0;
+        for (device, backup) in &found.files {
+            let added = self.history.import(backup.registros.clone());
+            new += added.map_err(|e| e.to_string())?.len();
+            if self.sync.is_own(device) {
+                continue;
+            }
+            let lists = &backup.checklists;
+            if self.config.clone().merge_marks(lists) {
+                self.change_items(|config| {
+                    config.merge_marks(lists);
+                });
+            }
+        }
+        Ok(new)
+    }
+
+    /// Envia o último foco, sem segurar a saída por mais que uns segundos.
+    fn sync_before_quitting(&mut self) {
+        self.sync.soon();
+        if !self
+            .sync
+            .is_due(&self.config.pasta_sincronia, Instant::now())
+        {
+            return;
+        }
+        // A primeira vez pode trazer novidades, e a segunda é a que grava.
+        for _ in 0..2 {
+            let Some(job) = self.sync_job() else {
+                return;
+            };
+            let (tx, rx) = channel();
+            thread::spawn(move || {
+                let _ = tx.send(job.run());
+            });
+            let Ok(outcome) = rx.recv_timeout(QUIT_LIMIT) else {
+                return;
+            };
+            self.synced(outcome);
+        }
+    }
+
+    fn set_sync_folder(&mut self, folder: String) {
+        self.config.pasta_sincronia = folder;
+        self.save_config();
+        self.sync.soon();
     }
 
     // --- Backup ---
@@ -629,28 +749,29 @@ impl App {
 
     /// Soma o backup aos dados atuais. Nada do que já existe é apagado.
     fn import(&mut self, path: &Path) {
-        let result = Backup::load(path).and_then(|backup| {
-            let added = self.history.import(backup.registros);
-            Ok((
-                added.map_err(|e| e.to_string())?,
-                backup.materias,
-                backup.metas,
-                [backup.cronograma, backup.cronograma_mensal].concat(),
-                backup.grupos,
-                backup.descricoes,
-                backup.checklists,
-            ))
-        });
-        let (records, subjects, goals, slots, groups, notes, checklists) = match result {
-            Ok(imported) => imported,
+        match Backup::load(path) {
+            Ok(backup) => self.add_backup(backup),
+            Err(e) => system::notify_error(
+                t!("Não consegui importar", "Could not import"),
+                &escape_markup(&e),
+            ),
+        }
+    }
+
+    fn add_backup(&mut self, backup: Backup) {
+        let records = match self.history.import(backup.registros) {
+            Ok(records) => records,
             Err(e) => {
                 system::notify_error(
                     t!("Não consegui importar", "Could not import"),
-                    &escape_markup(&e),
+                    &e.to_string(),
                 );
                 return;
             }
         };
+        let slots = [backup.cronograma, backup.cronograma_mensal].concat();
+        let (subjects, goals, groups) = (backup.materias, backup.metas, backup.grupos);
+        let (notes, checklists) = (backup.descricoes, backup.checklists);
         let current = &mut self.config.materias;
         let before = current.len();
         for subject in subjects {
@@ -764,7 +885,9 @@ impl App {
             Ok(config) => {
                 i18n::set(config.idioma);
                 self.config_valid = true;
-                if config.materia_atual != self.config.materia_atual {
+                if config.materia_atual != self.config.materia_atual
+                    || config.focus_item() != self.config.focus_item()
+                {
                     self.credit_partial(Instant::now());
                 }
                 self.config = config;
@@ -914,6 +1037,19 @@ impl App {
         }
     }
 
+    /// Muda o checklist. Se o item em foco deixa de ser o mesmo, o tempo até
+    /// aqui fica com o anterior.
+    fn change_items(&mut self, change: impl FnOnce(&mut Config)) {
+        let mut config = self.config.clone();
+        change(&mut config);
+        if config.focus_item() != self.config.focus_item() {
+            self.credit_partial(Instant::now());
+        }
+        self.config = config;
+        self.save_config();
+        self.sync.soon();
+    }
+
     fn add_subject(&mut self, name: &str) {
         let name = clean_subject(name);
         if name.is_empty() {
@@ -1004,6 +1140,7 @@ impl App {
             cronograma: self.config.cronograma.clone(),
             cronograma_mensal: self.config.cronograma_mensal.clone(),
             agenda_mensal: self.config.agenda_mensal,
+            pasta_sincronia: self.config.pasta_sincronia.clone(),
             ..new
         };
         if let Ok(new) = new.validated()
@@ -1171,13 +1308,20 @@ impl App {
                 let (subject, text) = (subject.clone(), item.texto.clone());
                 let done = item.feito;
                 check(&shorten(&item.title(), 60), done, move |app| {
-                    app.config.check_item(&subject, &text, !done);
-                    app.save_config();
+                    app.change_items(|config| config.check_item(&subject, &text, !done));
                 })
             })
             .collect();
         if !submenu.is_empty() {
             submenu.push(MenuItem::Separator);
+        }
+        let open: Vec<String> = items
+            .iter()
+            .filter(|i| !i.feito)
+            .map(|i| i.texto.clone())
+            .collect();
+        if !open.is_empty() {
+            submenu.push(self.focus_item_menu(open));
         }
         submenu.push(item(
             t!("Editar no Timer…", "Edit in the Timer…"),
@@ -1190,6 +1334,47 @@ impl App {
             label: self.config.checklist_title(subject),
             icon_name: "view-task".into(),
             submenu,
+            ..Default::default()
+        }
+        .into()
+    }
+
+    /// Em qual item do checklist o foco conta, além da matéria.
+    fn focus_item_menu(&self, open: Vec<String>) -> MenuItem<Self> {
+        let subject = self.config.materia_atual.clone();
+        let current = self.config.focus_item();
+        let whole = t!("Só na matéria", "Subject only");
+        let label = match current {
+            "" => t!("Contar o foco em um item", "Count focus toward an item").into(),
+            text => tf!("Foco em: {}", "Focus on: {}", shorten(text, 50)),
+        };
+        let times = self.history.items();
+        let options = std::iter::once(radio(whole)).chain(open.iter().map(|text| {
+            let time = item_seconds(&times, &subject, text);
+            let text = shorten(text, 60);
+            radio(&match time {
+                0 => text,
+                time => format!("{text} ({})", format_duration(time)),
+            })
+        }));
+        let options = options.collect();
+        let selected = open.iter().position(|t| t == current).map_or(0, |i| i + 1);
+        Submenu {
+            label: escape_label(&label),
+            icon_name: "chronometer".into(),
+            submenu: vec![
+                RadioGroup {
+                    selected,
+                    select: Box::new(move |app: &mut Self, i, _| {
+                        let text = i.checked_sub(1).and_then(|i| open.get(i));
+                        let text = text.map_or("", String::as_str);
+                        app.change_items(|config| config.set_focus_item(&subject, text));
+                        app.send(Cmd::Refresh);
+                    }),
+                    options,
+                }
+                .into(),
+            ],
             ..Default::default()
         }
         .into()
@@ -1392,97 +1577,116 @@ impl App {
     }
 
     fn options_menu(&self) -> MenuItem<Self> {
+        let sync = self.sync.status();
+        let mut sync_now = Vec::new();
+        if !sync.folder.is_empty() {
+            sync_now.push(item(
+                t!("Sincronizar agora", "Sync now"),
+                "view-refresh",
+                |app| {
+                    app.sync.soon();
+                    app.send(Cmd::Refresh);
+                },
+            ));
+            if !sync.error.is_empty() {
+                sync_now.push(info(&format!("    {}", sync.error)));
+            }
+        }
+        // Os mesmos interruptores de Ajustes > Geral, na mesma ordem.
+        let mut submenu = vec![
+            check(
+                t!("Som ao terminar", "Sound when finished"),
+                self.config.som,
+                |app| {
+                    app.config.som = !app.config.som;
+                    app.save_config();
+                },
+            ),
+            check(
+                t!("Lembrar da ofensiva às 20h", "Streak reminder at 20:00"),
+                self.config.lembrete_ofensiva,
+                |app| {
+                    app.config.lembrete_ofensiva = !app.config.lembrete_ofensiva;
+                    app.save_config();
+                },
+            ),
+            check(
+                t!("Avisar nos horários da agenda", "Notify at scheduled times"),
+                self.config.aviso_agenda,
+                |app| {
+                    app.config.aviso_agenda = !app.config.aviso_agenda;
+                    app.save_config();
+                },
+            ),
+            check(
+                t!(
+                    "Fogo no anel durante o foco",
+                    "Fire on the ring while focusing"
+                ),
+                self.config.efeito_fogo,
+                |app| {
+                    app.config.efeito_fogo = !app.config.efeito_fogo;
+                    app.save_config();
+                },
+            ),
+            check(
+                t!("Abrir ao ligar o PC", "Open when the PC starts"),
+                system::autostart_enabled(),
+                |_| {
+                    set_autostart(!system::autostart_enabled());
+                },
+            ),
+            MenuItem::Separator,
+            Submenu {
+                label: "Idioma / Language".into(),
+                icon_name: "preferences-desktop-locale".into(),
+                submenu: vec![
+                    RadioGroup {
+                        selected: Language::ALL
+                            .iter()
+                            .position(|l| *l == self.config.idioma)
+                            .unwrap_or(0),
+                        select: Box::new(|app: &mut Self, i, _| {
+                            app.config.idioma = Language::ALL[i];
+                            app.save_config();
+                            app.send(Cmd::Refresh);
+                        }),
+                        options: Language::ALL.iter().map(|l| radio(l.label())).collect(),
+                    }
+                    .into(),
+                ],
+                ..Default::default()
+            }
+            .into(),
+        ];
+        submenu.extend(sync_now);
+        submenu.extend([
+            item(
+                t!("Abrir os Ajustes…", "Open Settings…"),
+                "configure",
+                |app| {
+                    app.send(Cmd::OpenWindow(Tab::Settings));
+                },
+            ),
+            item(
+                t!("Editar configuração", "Edit settings file"),
+                "document-edit",
+                |app| {
+                    system::open(&app.config_path);
+                },
+            ),
+            item(
+                t!("Abrir registro de erros", "Open error log"),
+                "text-x-log",
+                |_| {
+                    system::open(&logbook::path());
+                },
+            ),
+        ]);
         Submenu {
             label: t!("Opções", "Options").into(),
             icon_name: "configure".into(),
-            // Os mesmos interruptores de Ajustes > Geral, na mesma ordem.
-            submenu: vec![
-                check(
-                    t!("Som ao terminar", "Sound when finished"),
-                    self.config.som,
-                    |app| {
-                        app.config.som = !app.config.som;
-                        app.save_config();
-                    },
-                ),
-                check(
-                    t!("Lembrar da ofensiva às 20h", "Streak reminder at 20:00"),
-                    self.config.lembrete_ofensiva,
-                    |app| {
-                        app.config.lembrete_ofensiva = !app.config.lembrete_ofensiva;
-                        app.save_config();
-                    },
-                ),
-                check(
-                    t!("Avisar nos horários da agenda", "Notify at scheduled times"),
-                    self.config.aviso_agenda,
-                    |app| {
-                        app.config.aviso_agenda = !app.config.aviso_agenda;
-                        app.save_config();
-                    },
-                ),
-                check(
-                    t!(
-                        "Fogo no anel durante o foco",
-                        "Fire on the ring while focusing"
-                    ),
-                    self.config.efeito_fogo,
-                    |app| {
-                        app.config.efeito_fogo = !app.config.efeito_fogo;
-                        app.save_config();
-                    },
-                ),
-                check(
-                    t!("Abrir ao ligar o PC", "Open when the PC starts"),
-                    system::autostart_enabled(),
-                    |_| {
-                        set_autostart(!system::autostart_enabled());
-                    },
-                ),
-                MenuItem::Separator,
-                Submenu {
-                    label: "Idioma / Language".into(),
-                    icon_name: "preferences-desktop-locale".into(),
-                    submenu: vec![
-                        RadioGroup {
-                            selected: Language::ALL
-                                .iter()
-                                .position(|l| *l == self.config.idioma)
-                                .unwrap_or(0),
-                            select: Box::new(|app: &mut Self, i, _| {
-                                app.config.idioma = Language::ALL[i];
-                                app.save_config();
-                                app.send(Cmd::Refresh);
-                            }),
-                            options: Language::ALL.iter().map(|l| radio(l.label())).collect(),
-                        }
-                        .into(),
-                    ],
-                    ..Default::default()
-                }
-                .into(),
-                item(
-                    t!("Abrir os Ajustes…", "Open Settings…"),
-                    "configure",
-                    |app| {
-                        app.send(Cmd::OpenWindow(Tab::Settings));
-                    },
-                ),
-                item(
-                    t!("Editar configuração", "Edit settings file"),
-                    "document-edit",
-                    |app| {
-                        system::open(&app.config_path);
-                    },
-                ),
-                item(
-                    t!("Abrir registro de erros", "Open error log"),
-                    "text-x-log",
-                    |_| {
-                        system::open(&logbook::path());
-                    },
-                ),
-            ],
+            submenu,
             ..Default::default()
         }
         .into()
@@ -1540,8 +1744,12 @@ impl Tray for App {
         ToolTip {
             title: self.status_text(),
             description: format!(
-                "{}<br>{}{position}{}",
+                "{}<br>{}{}{position}{}",
                 escape_markup(&self.config.materia_atual),
+                match self.config.focus_item() {
+                    "" => String::new(),
+                    text => format!("{}<br>", escape_markup(&shorten(text, 60))),
+                },
                 self.agenda_tip(),
                 escape_markup(&self.progress_text()).replace('\n', "<br>")
             ),
@@ -1593,7 +1801,8 @@ impl Tray for App {
         ];
         // Sem sessão para seguir, o checklist seria o de uma matéria antiga.
         let nothing = self.day_plan().0.is_empty() && self.upcoming().is_none();
-        if !(self.config.seguir_agenda && nothing) {
+        let hidden = self.config.seguir_agenda && nothing;
+        if !hidden || !self.config.focus_item().is_empty() {
             items.push(self.checklist_menu());
         }
         items.extend([
@@ -1726,6 +1935,33 @@ mod tests {
             .collect();
         assert_eq!(parts, [(yesterday, 600, false), (today, 900, true)]);
         assert_eq!(app.history.streak(today).days, 2);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn foco_conta_para_o_item_escolhido_sem_mudar_o_total() {
+        let (mut app, now, dir) = focusing("item", 10 * MIN);
+        let subject = app.config.materia_atual.clone();
+        let items = ["Ohm", "Kirchhoff"].map(Item::new);
+        app.config.add_items(&subject, items.into());
+        let local = Local::now().naive_local();
+        let times = |app: &App| {
+            let items = app.history.items();
+            ["Ohm", "Kirchhoff"].map(|i| item_seconds(&items, &subject, i))
+        };
+        app.config.set_focus_item(&subject, "Ohm");
+        app.track_focus(now, local);
+        assert_eq!(times(&app), [600, 0]);
+        app.credit(now, local, false);
+        app.config.set_focus_item(&subject, "Kirchhoff");
+        app.credit(now + 5 * MIN, local, false);
+        // Sem item, o tempo continua contando só para a matéria.
+        app.config.set_focus_item(&subject, "");
+        app.credit(now + 15 * MIN, local, true);
+        assert_eq!(times(&app), [600, 300]);
+        assert_eq!(app.history.studied(&subject, None), 1500);
+        let saved = History::load(&dir.join("historico.csv")).unwrap();
+        assert_eq!(saved.items(), app.history.items());
         fs::remove_dir_all(dir).unwrap();
     }
 

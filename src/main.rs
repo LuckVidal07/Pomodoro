@@ -19,6 +19,7 @@ mod logbook;
 mod mascot;
 mod report;
 mod streak;
+mod sync;
 mod system;
 mod theme;
 mod timer;

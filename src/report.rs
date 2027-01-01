@@ -283,6 +283,7 @@ mod tests {
                 seconds: *seconds,
                 completed: true,
                 subject: (*subject).into(),
+                item: String::new(),
             });
         }
         history

@@ -43,19 +43,34 @@ fn open_failed(path: &Path) {
 /// Pergunta um arquivo e envia a resposta ao app. Com `save`, pergunta onde
 /// salvar, sugerindo esse nome.
 pub fn choose_file(save: Option<String>, tx: Sender<Cmd>) {
+    let answer = if save.is_some() {
+        Cmd::ExportTo
+    } else {
+        Cmd::ImportFrom
+    };
+    choose(move || ask_file(save.as_deref()), answer, tx);
+}
+
+/// Pergunta a pasta por onde sincronizar.
+pub fn choose_folder(tx: Sender<Cmd>) {
+    choose(ask_folder, Cmd::SyncFolder, tx);
+}
+
+fn choose(
+    ask: impl FnOnce() -> Result<Option<PathBuf>, String> + Send + 'static,
+    cmd: fn(PathBuf) -> Cmd,
+    tx: Sender<Cmd>,
+) {
     static OPEN: AtomicBool = AtomicBool::new(false);
     if OPEN.swap(true, Ordering::SeqCst) {
         return; // já há um diálogo na tela
     }
     thread::spawn(move || {
-        let answer = ask_file(save.as_deref());
+        let answer = ask();
         OPEN.store(false, Ordering::SeqCst);
         match answer {
             Ok(Some(path)) => {
-                let _ = tx.send(match save {
-                    Some(_) => Cmd::ExportTo(path),
-                    None => Cmd::ImportFrom(path),
-                });
+                let _ = tx.send(cmd(path));
             }
             Ok(None) => {} // cancelado
             Err(e) => notify_error(

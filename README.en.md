@@ -105,6 +105,7 @@ Colors follow the KDE or Windows color scheme, light or dark.
   and see the hours added up.
 - **Checklist**: list what to study in each subject and tick what is done, in the
   Timer or in **Settings > Subjects**.
+  You can also pick an item to receive your focus time. Removing it keeps the hours.
 - **Custom pace**: change the durations in **Settings > Pace** and the app remembers
   them when you pick a preset.
 - **Descriptions**: optionally note what to study in each subject. The text shows
@@ -118,6 +119,11 @@ Colors follow the KDE or Windows color scheme, light or dark.
 - **Achievements**: a mastery level for each subject, plus streak and time medals.
 - **Backup**: exports study time, subjects, goals, groups and schedule to a `.json` file.
   Importing adds to your current data and never duplicates it.
+- **Sync between computers**: in **Settings > Data**, choose the same Google Drive, Dropbox,
+  OneDrive or Syncthing folder on each one. Study time and finished checklist items sync every
+  minute; new subjects and schedules only when you ask. The cloud program moves the files: the
+  app itself uses no internet or account. A record deleted on one computer comes back from the
+  others. The files have no password.
 
 Only focus time counts. An interrupted focus is saved from 1 minute on, but does
 not count as a complete pomodoro.

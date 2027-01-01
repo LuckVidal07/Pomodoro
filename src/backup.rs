@@ -7,13 +7,15 @@ use std::{fs, io};
 use serde::{Deserialize, Serialize};
 
 use crate::agenda::Slot;
-use crate::config::{Checklist, Config, Goal, Group, Item, MAX_GOAL_HOURS, Note, clean_subject};
+use crate::config::{
+    Checklist, Config, Goal, Group, Item, MAX_GOAL_HOURS, Note, clean_item, clean_subject,
+};
 use crate::history::Record;
 
 const VERSION: u32 = 1;
 const MAX_SECONDS: u64 = 24 * 60 * 60;
 
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Backup {
     versao: u32,
     pub materias: Vec<String>,
@@ -48,11 +50,15 @@ impl Backup {
         }
     }
 
+    pub fn to_bytes(&self) -> io::Result<Vec<u8>> {
+        Ok(serde_json::to_vec_pretty(self)?)
+    }
+
     pub fn save(&self, path: &Path) -> io::Result<()> {
         // Grava ao lado e renomeia: um erro no meio não estraga um backup antigo.
         let mut temp = path.as_os_str().to_owned();
         temp.push(".tmp");
-        fs::write(&temp, serde_json::to_vec_pretty(self)?)?;
+        fs::write(&temp, self.to_bytes()?)?;
         fs::rename(temp, path)
     }
 
@@ -119,6 +125,7 @@ impl Backup {
         }
         for (i, record) in backup.registros.iter_mut().enumerate() {
             record.subject = clean_subject(&record.subject);
+            record.item = clean_item(&record.item);
             if record.subject.is_empty() || record.seconds > MAX_SECONDS {
                 return Err(tf!(
                     "o registro {} tem dados inválidos",

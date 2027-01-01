@@ -4,6 +4,7 @@ use std::path::Path;
 use std::time::Duration;
 use std::{fs, io};
 
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
 use crate::agenda::{self, Slot};
@@ -56,6 +57,9 @@ pub struct Note {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Checklist {
     pub materia: String,
+    /// O item que recebe o tempo dos focos. Vazio: o foco conta só para a matéria.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub atual: String,
     #[serde(default)]
     pub itens: Vec<Item>,
 }
@@ -69,6 +73,14 @@ pub struct Item {
     /// Horas previstas. A soma delas é a meta total da matéria. Zero não conta.
     #[serde(default)]
     pub horas: u32,
+    /// Quando `feito` mudou, em segundos desde 1970. Entre dois computadores,
+    /// vale a mudança mais nova. Zero: nunca mudou.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub marcado: i64,
+}
+
+fn is_zero(n: &i64) -> bool {
+    *n == 0
 }
 
 impl Item {
@@ -77,6 +89,7 @@ impl Item {
             texto: text.into(),
             feito: false,
             horas: 0,
+            marcado: 0,
         }
     }
 
@@ -137,6 +150,8 @@ pub struct Config {
     pub efeito_fogo: bool,
     pub lembrete_ofensiva: bool,
     pub aviso_agenda: bool,
+    /// Pasta por onde o tempo passa entre os computadores. Vazia: desligado.
+    pub pasta_sincronia: String,
     pub idioma: Language,
     /// A matéria atual acompanha os horários do cronograma.
     pub seguir_agenda: bool,
@@ -180,6 +195,7 @@ impl Default for Config {
             grupos: Vec::new(),
             metas: Vec::new(),
             aviso_agenda: true,
+            pasta_sincronia: String::new(),
             idioma: Language::Auto,
             seguir_agenda: false,
             cronograma: Vec::new(),
@@ -280,6 +296,9 @@ impl Config {
             let subject = clean_subject(&list.materia);
             for item in list.itens {
                 config.insert_item(&subject, item);
+            }
+            if !list.atual.is_empty() {
+                config.set_focus_item(&subject, &list.atual);
             }
         }
         let mut goals: Vec<Goal> = Vec::new();
@@ -518,6 +537,7 @@ impl Config {
             Some(list) => list.itens.push(item),
             None => self.checklists.push(Checklist {
                 materia: subject.into(),
+                atual: String::new(),
                 itens: vec![item],
             }),
         }
@@ -587,12 +607,69 @@ impl Config {
     }
 
     pub fn check_item(&mut self, subject: &str, text: &str, done: bool) {
-        if let Some(item) = self.item_mut(subject, text) {
+        if let Some(item) = self.item_mut(subject, text)
+            && item.feito != done
+        {
             item.feito = done;
+            // Com o relógio do PC atrasado, ainda é mais nova que a anterior.
+            item.marcado = Utc::now().timestamp().max(item.marcado + 1);
+        }
+        if done {
+            self.drop_focus_item(subject, text);
+        }
+    }
+
+    /// Traz de outro computador o que foi feito e desfeito lá depois da última
+    /// mudança daqui. Não cria nem remove itens. Devolve se algo mudou.
+    pub fn merge_marks(&mut self, lists: &[Checklist]) -> bool {
+        let mut changed = false;
+        for list in lists {
+            for theirs in &list.itens {
+                let Some(ours) = self.item_mut(&list.materia, &theirs.texto) else {
+                    continue;
+                };
+                // No empate, feito vale mais, para os dois lados concordarem.
+                if (theirs.marcado, theirs.feito) <= (ours.marcado, ours.feito) {
+                    continue;
+                }
+                (ours.marcado, ours.feito) = (theirs.marcado, theirs.feito);
+                changed = true;
+                if theirs.feito {
+                    self.drop_focus_item(&list.materia, &theirs.texto);
+                }
+            }
+        }
+        changed
+    }
+
+    /// O item da matéria atual que recebe o tempo do foco. Vazio se nenhum.
+    pub fn focus_item(&self) -> &str {
+        self.focus_item_of(&self.materia_atual)
+    }
+
+    pub fn focus_item_of(&self, subject: &str) -> &str {
+        let list = self.checklists.iter().find(|c| c.materia == subject);
+        list.map_or("", |c| &c.atual)
+    }
+
+    /// Só vale um item que existe e ainda não foi feito. Outro texto, ou
+    /// nenhum, deixa o foco contar só para a matéria.
+    pub fn set_focus_item(&mut self, subject: &str, text: &str) {
+        let text = clean_item(text);
+        if let Some(list) = self.checklists.iter_mut().find(|c| c.materia == subject) {
+            let open = list.itens.iter().any(|i| i.texto == text && !i.feito);
+            list.atual = if open { text } else { String::new() };
+        }
+    }
+
+    fn drop_focus_item(&mut self, subject: &str, text: &str) {
+        if self.focus_item_of(subject) == text {
+            self.set_focus_item(subject, "");
         }
     }
 
     pub fn remove_item(&mut self, subject: &str, text: &str) {
+        self.drop_focus_item(subject, text);
         let before = self.checklist_hours(subject);
         for list in &mut self.checklists {
             if list.materia == subject {
@@ -666,10 +743,18 @@ impl Config {
                 let items = c.itens.iter().map(|i| {
                     let text = quote(&i.texto);
                     let (done, hours) = (i.feito, i.horas);
-                    format!("    {{ texto = {text}, feito = {done}, horas = {hours} }},\n")
+                    let changed = match i.marcado {
+                        0 => String::new(),
+                        time => format!(", marcado = {time}"),
+                    };
+                    format!("    {{ texto = {text}, feito = {done}, horas = {hours}{changed} }},\n")
                 });
                 let (subject, items) = (quote(&c.materia), items.collect::<String>());
-                format!("\n[[checklists]]\nmateria = {subject}\nitens = [\n{items}]\n")
+                let current = match c.atual.as_str() {
+                    "" => String::new(),
+                    text => format!("atual = {}\n", quote(text)),
+                };
+                format!("\n[[checklists]]\nmateria = {subject}\n{current}itens = [\n{items}]\n")
             })
             .collect();
         let groups: String = self
@@ -732,6 +817,8 @@ impl Config {
              lembrete_ofensiva = {}\n\
              # Avisar no começo de cada horário do cronograma\n\
              aviso_agenda = {}\n\
+             # Pasta que leva o tempo estudado entre computadores (vazia desliga)\n\
+             pasta_sincronia = {}\n\
              # Idioma / Language: \"auto\", \"pt\", \"en\"\n\
              idioma = \"{}\"\n\
              # Escolher a matéria pelo cronograma do dia\n\
@@ -761,6 +848,7 @@ impl Config {
             self.efeito_fogo,
             self.lembrete_ofensiva,
             self.aviso_agenda,
+            quote(&self.pasta_sincronia),
             self.idioma.code(),
             self.seguir_agenda,
             self.agenda_mensal,
@@ -802,7 +890,7 @@ pub fn clean_subject(name: &str) -> String {
     name.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn clean_item(text: &str) -> String {
+pub fn clean_item(text: &str) -> String {
     let text: String = clean_subject(text).chars().take(MAX_ITEM).collect();
     text.trim_end().into()
 }
@@ -810,6 +898,63 @@ fn clean_item(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn entre_computadores_vale_a_marca_mais_nova() {
+        let item = |feito, marcado| Item {
+            feito,
+            marcado,
+            ..Item::new("x")
+        };
+        let list = |item| Checklist {
+            materia: "A".into(),
+            atual: String::new(),
+            itens: vec![item, Item::new("só lá")],
+        };
+        let merged = |ours: Item, theirs: Item| {
+            let mut config = Config::parse("materias = ['A']").unwrap();
+            config.add_items("A", vec![ours]);
+            config.set_focus_item("A", "x");
+            config.merge_marks(&[list(theirs)]);
+            assert_eq!(config.checklist_of("A").len(), 1);
+            let item = config.checklist_of("A")[0].clone();
+            assert!(!item.feito || config.focus_item().is_empty());
+            (item.feito, item.marcado)
+        };
+        for (a, b, expected) in [
+            (item(false, 0), item(true, 5), (true, 5)),
+            (item(true, 5), item(false, 9), (false, 9)),
+            (item(false, 0), item(true, 0), (true, 0)),
+            (item(false, 7), item(true, 7), (true, 7)),
+        ] {
+            // Os dois lados chegam ao mesmo resultado.
+            assert_eq!(merged(a.clone(), b.clone()), expected);
+            assert_eq!(merged(b, a), expected);
+        }
+    }
+
+    #[test]
+    fn item_em_foco_precisa_existir_e_estar_por_fazer() {
+        let mut config = Config::parse(
+            "materias = ['A', 'B']\nmateria_atual = 'A'\n[[checklists]]\nmateria = 'A'\n\
+             atual = 'x'\nitens = [{ texto = 'x' }, { texto = 'y' }]\n\
+             [[checklists]]\nmateria = 'B'\natual = 'sumiu'\nitens = [{ texto = 'z' }]",
+        )
+        .unwrap();
+        assert_eq!((config.focus_item(), config.focus_item_of("B")), ("x", ""));
+        config.check_item("A", "y", true);
+        assert_eq!(config.focus_item(), "x");
+        // Feito ou removido, deixa de receber tempo.
+        config.check_item("A", "x", true);
+        assert_eq!(config.focus_item(), "");
+        config.set_focus_item("A", "x");
+        assert_eq!(config.focus_item(), "");
+        config.check_item("A", "y", false);
+        config.set_focus_item("A", "y");
+        assert_eq!(config.focus_item(), "y");
+        config.remove_item("A", "y");
+        assert_eq!(config.focus_item(), "");
+    }
 
     #[test]
     fn grava_e_le_de_volta() {
@@ -825,16 +970,19 @@ mod tests {
             ritmo_personalizado: [50, 5, 15],
             checklists: vec![Checklist {
                 materia: "Física".into(),
+                atual: "Lista 2".into(),
                 itens: vec![
                     Item {
                         texto: "Leis de \"Newton\" \\ {1}, [2]".into(),
                         feito: true,
                         horas: 0,
+                        marcado: 1_767_222_000,
                     },
                     Item {
                         texto: "Lista 2".into(),
                         feito: false,
                         horas: 0,
+                        marcado: 1_767_222_000,
                     },
                 ],
             }],

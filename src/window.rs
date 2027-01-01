@@ -30,7 +30,7 @@ use crate::config::{Config, Goal, MAX_GOAL_HOURS, MAX_NOTE, PRESETS};
 use crate::fire::{self, Fire};
 use crate::history::format_duration;
 use crate::i18n::{self, Language, pick};
-use crate::ipc::{Connection, Event, GoalProgress, Request, Snapshot, Tab};
+use crate::ipc::{Connection, Event, GoalProgress, Request, Snapshot, Tab, item_seconds};
 use crate::mascot::{ICE, Mood, paint_flame, paint_mascot, paint_snowflake};
 use crate::report::Period;
 use crate::streak::{DayStatus, FREEZE_EVERY, MAX_FREEZES, Streak};
@@ -105,6 +105,8 @@ const BUTTON_RADIUS: CornerRadius = CornerRadius::same(7);
 const MAX_WIDTH: f32 = 480.0;
 const TAB_FONT: f32 = 14.0;
 const HEART_WIDTH: f32 = 38.0;
+/// Cabe o Timer com tudo preenchido.
+const MIN_SIZE: [f32; 2] = [470.0, 640.0];
 const PICKER_WIDTH: f32 = 270.0;
 const FILTER_WIDTH: f32 = 122.0;
 
@@ -125,7 +127,7 @@ pub fn run(mut connection: Connection, mut tab: Tab) -> Result<(), Box<dyn Error
         .with_app_id(APP_ID)
         .with_title(APP_NAME)
         .with_inner_size([480.0, 660.0])
-        .with_min_inner_size([440.0, 600.0]);
+        .with_min_inner_size(MIN_SIZE);
     // No Linux, o ícone vem do atalho do menu de aplicativos.
     #[cfg(windows)]
     let viewport = viewport.with_icon(eframe::icon_data::from_png_bytes(system::ICON_PNG)?);
@@ -508,6 +510,8 @@ impl Window {
             self.current_note(ui);
             self.subject_links(ui);
         }
+        // À vista mesmo sem o checklist: o tempo está indo para ele.
+        self.focus_item(ui);
     }
 
     /// Abre a matéria nos Ajustes.
@@ -606,13 +610,50 @@ impl Window {
                 let link = Button::new(text).frame(false).min_size(vec2(0.0, 28.0));
                 open = hand(ui.add(link)).clicked();
             }
-            if let Some(request) = checklist::button(ui, config, subject, &mut self.new_item) {
+            let (times, new) = (&self.state.items, &mut self.new_item);
+            if let Some(request) = checklist::button(ui, config, times, subject, new) {
                 (self.send)(request);
             }
         });
+        let subject = &self.state.config.materia_atual;
         if open {
             self.open_settings_of(subject.clone());
         }
+    }
+
+    /// O item do checklist que também recebe o tempo do foco, se há um.
+    fn focus_item(&self, ui: &mut Ui) {
+        let config = &self.state.config;
+        let (subject, text) = (&config.materia_atual, config.focus_item());
+        if text.is_empty() {
+            return;
+        }
+        let studied = format_duration(item_seconds(&self.state.items, subject, text));
+        let hours = config
+            .checklist_of(subject)
+            .iter()
+            .find(|i| i.texto == text);
+        let time = match hours.map_or(0, |i| i.horas) {
+            0 => studied,
+            hours => tf!("{studied} de {hours}h", "{studied} of {hours}h"),
+        };
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let close = RichText::new("×").size(16.0).color(pal().muted);
+                let close = Button::new(close).frame(false).min_size(vec2(22.0, 22.0));
+                let hint = t!("Contar só na matéria", "Count toward the subject only");
+                if hand(ui.add(close)).on_hover_text(hint).clicked() {
+                    (self.send)(Request::FocusItem(subject.clone(), String::new()));
+                }
+                ui.label(RichText::new(time).size(14.0).color(pal().muted));
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    let label = tf!("Foco em: {text}", "Focus on: {text}");
+                    let label = egui::Label::new(RichText::new(label).size(14.0)).truncate();
+                    ui.add(label.show_tooltip_when_elided(false))
+                        .on_hover_text(text);
+                });
+            });
+        });
     }
 
     /// O que estudar na matéria escolhida, se o usuário escreveu algo.
@@ -655,7 +696,9 @@ impl Window {
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
         let painter = ui.painter();
         let center = rect.center();
-        let radius = size / 2.0 - fire::MARGIN * 0.8;
+        // Pequeno, o anel cede a folga das chamas ao que está escrito nele.
+        let margin = egui::remap_clamp(size, 150.0..=240.0, 10.0..=fire::MARGIN * 0.8);
+        let radius = size / 2.0 - margin;
         let paused = !self.state.running && !self.state.fresh;
         let color = if paused {
             pal().muted
@@ -694,7 +737,9 @@ impl Window {
             let y = offset.abs() * size + galley.size().y / 2.0;
             let inside = radius - 12.0;
             let room = 2.0 * (inside * inside - y * y).max(0.0).sqrt();
-            FontId::new(font.size * (room / galley.size().x).min(1.0), font.family)
+            let scale = (room / galley.size().x).min(1.0);
+            // Letra de tamanho zero derruba o egui.
+            FontId::new((font.size * scale).max(9.0), font.family)
         };
         let phase = self.state.phase.label();
         let small = FontId::proportional(16.0);
@@ -720,7 +765,7 @@ impl Window {
             Phase::LongBreak => cycle,
             _ => self.state.cycle_position - 1,
         };
-        let gap = 16.0_f32.min(size * 0.5 / cycle as f32);
+        let gap = 16.0_f32.min(radius * 0.9 / cycle as f32);
         for i in 0..cycle {
             let x = (i as f32 - (cycle - 1) as f32 / 2.0) * gap;
             let pos = center + vec2(x, 0.2 * size);
@@ -982,6 +1027,8 @@ impl Window {
                 Section::Data => {
                     card(ui, |ui| self.backup_settings(ui));
                     ui.add_space(8.0);
+                    card(ui, |ui| self.sync_settings(ui));
+                    ui.add_space(8.0);
                     card(ui, |ui| self.agenda_settings(ui));
                 }
             }
@@ -1159,6 +1206,82 @@ impl Window {
         });
     }
 
+    fn sync_settings(&self, ui: &mut Ui) {
+        heading(ui, t!("Sincronizar computadores", "Sync between computers"));
+        let muted = |text: &str| RichText::new(text).size(13.0).color(pal().muted);
+        let sync = &self.state.sync;
+        let on = !sync.folder.is_empty();
+        if on {
+            ui.add(egui::Label::new(RichText::new(&sync.folder).size(14.0)).truncate())
+                .on_hover_text(&sync.folder);
+            if sync.error.is_empty() {
+                let when = match sync.last {
+                    None => t!("Sincronizando…", "Syncing…").into(),
+                    Some(t) if t.date() == Local::now().date_naive() => {
+                        tf!("Em dia às {}.", "Up to date at {}.", t.format("%H:%M"))
+                    }
+                    Some(t) => tf!(
+                        "Última vez em {}.",
+                        "Last synced on {}.",
+                        t.format(t!("%d/%m às %H:%M", "%Y-%m-%d at %H:%M"))
+                    ),
+                };
+                let others = match sync.devices.as_slice() {
+                    [] => t!(
+                        "Nenhum outro computador nesta pasta ainda.",
+                        "No other computer in this folder yet."
+                    )
+                    .into(),
+                    names => tf!("Com: {}.", "With: {}.", names.join(", ")),
+                };
+                ui.label(muted(&format!("{when} {others}")));
+            } else {
+                let text = RichText::new(&sync.error).size(13.0);
+                ui.label(text.color(pal().phases[0]));
+            }
+        } else {
+            ui.label(muted(t!(
+                "Escolha em cada computador a mesma pasta do Google Drive, do Dropbox, do OneDrive ou do Syncthing. O app soma sozinho o tempo estudado e os itens feitos do checklist.",
+                "On each computer, choose the same Google Drive, Dropbox, OneDrive or Syncthing folder. The app adds up study time and finished checklist items on its own."
+            )));
+        }
+        let choose = (
+            t!("Escolher pasta…", "Choose folder…"),
+            Request::ChooseSyncFolder,
+        );
+        let buttons = if on {
+            vec![
+                (t!("Sincronizar agora", "Sync now"), Request::SyncNow),
+                (t!("Trocar pasta…", "Change folder…"), choose.1),
+                (t!("Desligar", "Turn off"), Request::StopSync),
+            ]
+        } else {
+            vec![choose]
+        };
+        let row = |ui: &mut Ui, buttons: Vec<(&str, Request)>| {
+            ui.horizontal_wrapped(|ui| {
+                for (label, request) in buttons {
+                    let button = Button::new(label)
+                        .corner_radius(BUTTON_RADIUS)
+                        .min_size(vec2(110.0, 32.0));
+                    if hand(ui.add(button)).clicked() {
+                        (self.send)(request);
+                    }
+                }
+            });
+        };
+        row(ui, buttons);
+        if on && !sync.devices.is_empty() {
+            ui.add_space(4.0);
+            ui.label(muted(t!(
+                "Matérias, checklists e agenda novos só vêm quando você pedir. Nada daqui é trocado nem apagado.",
+                "New subjects, checklists and schedules only come when you ask. Nothing here is replaced or deleted."
+            )));
+            let label = t!("Trazer matérias e agenda", "Bring subjects and schedule");
+            row(ui, vec![(label, Request::BringLists)]);
+        }
+    }
+
     fn subject_settings(&mut self, ui: &mut Ui) {
         heading(ui, t!("Suas matérias", "Your subjects"));
         if let Some(name) = add_field(ui, &mut self.new_subject, t!("Nova matéria", "New subject"))
@@ -1280,7 +1403,10 @@ impl Window {
                 });
                 if open {
                     let new = &mut self.new_item;
-                    if let Some(request) = checklist::editor(ui, &config, subject, new) {
+                    let times = &self.state.items;
+                    if let Some(request) =
+                        checklist::editor(ui, &config, times, subject, new, false)
+                    {
                         (self.send)(request);
                     }
                 }
@@ -2194,13 +2320,14 @@ mod tests {
     use super::*;
     use crate::agenda::Slot;
     use crate::config::Item;
-    use crate::history::Record;
+    use crate::history::{ItemTime, Record};
     use crate::report::{Bar, Report};
 
     fn snapshot() -> Snapshot {
         let config = Config::default();
         Snapshot {
             cleared: Vec::new(),
+            sync: Default::default(),
             phase: Phase::Focus,
             running: false,
             fresh: true,
@@ -2241,9 +2368,11 @@ mod tests {
                     seconds: 1500,
                     completed: true,
                     subject: "Leitura".into(),
+                    item: String::new(),
                 }],
                 older: true,
             },
+            items: Vec::new(),
             streak: Streak {
                 days: 2,
                 best: 9,
@@ -2353,6 +2482,51 @@ mod tests {
             h.run();
         }
         assert_eq!(*sent.borrow(), [Request::Export, Request::Import]);
+    }
+
+    #[test]
+    fn sincronizacao_mostra_o_estado_e_envia_pedidos() {
+        let (mut h, sent, tx) = window(Tab::Settings);
+        h.state_mut().section = Section::Data;
+        h.run();
+        let click = |h: &mut Harness<'static, Window>, label: &str| {
+            h.get_by_label(label).scroll_to_me();
+            h.run();
+            h.get_by_label(label).click();
+            h.run();
+        };
+        click(&mut h, "Escolher pasta…");
+        let mut state = snapshot();
+        state.sync = crate::sync::Status {
+            folder: "/nuvem/estudos".into(),
+            last: Some(Local::now().naive_local()),
+            devices: vec!["notebook".into()],
+            error: String::new(),
+        };
+        tx.send(state.clone()).unwrap();
+        h.run();
+        h.get_by_label_contains("Com: notebook.");
+        for label in [
+            "Sincronizar agora",
+            "Trocar pasta…",
+            "Trazer matérias e agenda",
+            "Desligar",
+        ] {
+            click(&mut h, label);
+        }
+        state.sync.error = "A pasta não foi encontrada.".into();
+        tx.send(state).unwrap();
+        h.run();
+        h.get_by_label("A pasta não foi encontrada.");
+        use Request::*;
+        let expected = [
+            ChooseSyncFolder,
+            SyncNow,
+            ChooseSyncFolder,
+            BringLists,
+            StopSync,
+        ];
+        assert_eq!(*sent.borrow(), expected);
     }
 
     #[test]
@@ -2975,11 +3149,28 @@ mod tests {
         assert_eq!(*sent.borrow(), [check]);
         sent.borrow_mut().clear();
         changed.config.check_item(&subject, "Capítulo 1", true);
-        tx.send(changed).unwrap();
+        tx.send(changed.clone()).unwrap();
         h.run();
         h.get_by_label("Capítulo 2");
         h.get_by_label("Soma: 7h, a meta total da matéria");
         h.get_by_label("Checklist 1/2");
+        // Só um item por fazer pode receber o foco.
+        assert!(h.query_by_label("Foco em Capítulo 1").is_none());
+        h.get_by_label("Foco em Capítulo 2").click();
+        h.run();
+        let focus = Request::FocusItem(subject.clone(), "Capítulo 2".into());
+        assert_eq!(*sent.borrow(), [focus]);
+        sent.borrow_mut().clear();
+        changed.config.set_focus_item(&subject, "Capítulo 2");
+        changed.items = vec![ItemTime {
+            subject: subject.clone(),
+            item: "Capítulo 2".into(),
+            seconds: 5400,
+        }];
+        tx.send(changed).unwrap();
+        h.run();
+        h.get_by_label("Foco em: Capítulo 2");
+        h.get_by_label("1h30 de 4h");
         h.state_mut().open_settings_of(subject.clone());
         h.run();
         h.get_by_label("Checklist 1/2").click();
@@ -2988,6 +3179,44 @@ mod tests {
         h.run();
         let remove = Request::RemoveItem(subject, "Capítulo 1".into());
         assert_eq!(*sent.borrow(), [remove]);
+    }
+
+    #[test]
+    fn timer_cabe_na_menor_janela() {
+        let (mut h, _sent, tx) = window(Tab::Timer);
+        let mut state = snapshot();
+        let today = Local::now().date_naive();
+        let text = "Frações, decimais e porcentagem: as quatro operações e regra de três";
+        state.config.agenda_mensal = true;
+        state.config.set_note("Estudo", &text.repeat(3));
+        state.config.add_group("Base");
+        state.config.set_group("Estudo", Some("Base"));
+        state.config.add_items("Estudo", vec![Item::new(text)]);
+        state.config.set_focus_item("Estudo", text);
+        state.fresh = false;
+        let tomorrow = today.succ_opt().unwrap();
+        for (follow, day) in [(false, today), (true, today), (true, tomorrow)] {
+            state.config.seguir_agenda = follow;
+            // Em um dia vazio, a agenda ocupa uma linha a mais.
+            state.config.cronograma_mensal = vec![Slot::on(day, 600, 60, "Estudo", text)];
+            for phase in [Phase::Focus, Phase::ShortBreak, Phase::LongBreak] {
+                for running in [false, true] {
+                    (state.phase, state.running) = (phase, running);
+                    tx.send(state.clone()).unwrap();
+                    // Mais baixa que o permitido, só não pode cair.
+                    h.set_size(vec2(MIN_SIZE[0], MIN_SIZE[1] - 120.0));
+                    h.run_steps(3);
+                    // A letra do sistema é mais alta que a dos testes.
+                    h.set_size(vec2(MIN_SIZE[0], MIN_SIZE[1] - 40.0));
+                    h.run_steps(3);
+                    let skip = h.get_by_label("Pular").rect();
+                    let today = h.get_by_label("Hoje").rect();
+                    assert!(skip.bottom() < today.top(), "{skip} {today}");
+                    let middle = MIN_SIZE[0] / 2.0;
+                    assert!((skip.center().x - middle).abs() < 2.0, "{skip}");
+                }
+            }
+        }
     }
 
     #[test]

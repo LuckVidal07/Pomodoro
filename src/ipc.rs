@@ -20,9 +20,10 @@ use crate::agenda::Slot;
 use crate::app::Cmd;
 use crate::cleared::Cleared;
 use crate::config::{Config, Goal};
-use crate::history::format_duration;
+use crate::history::{ItemTime, format_duration};
 use crate::report::{Period, Report};
 use crate::streak::Streak;
+use crate::sync;
 use crate::system::{self, APP_ID, xdg_dir};
 use crate::timer::Phase;
 
@@ -120,6 +121,8 @@ pub enum Request {
     AddItem(String, String),
     CheckItem(String, String, bool),
     RemoveItem(String, String),
+    /// (matéria, item) que recebe o tempo dos focos. Vazio: nenhum.
+    FocusItem(String, String),
     /// (matéria, item, horas)
     SetItemHours(String, String, u32),
     SetGoal(Goal),
@@ -140,6 +143,12 @@ pub enum Request {
     /// O relatório a mostrar: período e quantos atrás.
     ShowReport(Period, u32),
     OpenLog,
+    /// Pergunta a pasta e passa a sincronizar por ela.
+    ChooseSyncFolder,
+    SyncNow,
+    /// Traz também as matérias, os checklists e a agenda dos outros computadores.
+    BringLists,
+    StopSync,
     /// Os dois perguntam o arquivo antes.
     Export,
     Import,
@@ -211,6 +220,8 @@ pub struct Snapshot {
     /// Últimos 7 dias.
     pub week_subjects: Vec<(String, u64)>,
     pub report: Report,
+    /// Tempo de cada item do checklist já estudado.
+    pub items: Vec<ItemTime>,
     pub streak: Streak,
     /// Segundos de cada matéria em todo o histórico, da maior para a menor.
     pub mastery: Vec<(String, u64)>,
@@ -218,6 +229,15 @@ pub struct Snapshot {
     pub goals: Vec<GoalProgress>,
     /// Agendas limpas que ainda dá para restaurar, da mais nova para a mais antiga.
     pub cleared: Vec<Cleared>,
+    pub sync: sync::Status,
+}
+
+/// Tempo estudado de um item do checklist.
+pub fn item_seconds(items: &[ItemTime], subject: &str, item: &str) -> u64 {
+    let found = items
+        .iter()
+        .find(|i| i.subject == subject && i.item == item);
+    found.map_or(0, |i| i.seconds)
 }
 
 fn socket_path() -> PathBuf {

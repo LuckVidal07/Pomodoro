@@ -6,7 +6,7 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Command, ExitStatus, Output, Stdio};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, SystemTime};
 use std::{env, fs, io, thread};
@@ -241,6 +241,25 @@ pub fn ask_file(save: Option<&str>) -> Result<Option<PathBuf>, String> {
                 .arg(&start)
                 .output()
         });
+    answer(output)
+}
+
+/// Pergunta uma pasta. `None` se a pessoa desistiu.
+pub fn ask_folder() -> Result<Option<PathBuf>, String> {
+    let home = env::home_dir().unwrap_or_default();
+    let output = Command::new("kdialog")
+        .args(["--title", APP_NAME, "--getexistingdirectory"])
+        .arg(&home)
+        .output()
+        .or_else(|_| {
+            Command::new("zenity")
+                .args(["--file-selection", "--directory", "--title", APP_NAME])
+                .output()
+        });
+    answer(output)
+}
+
+fn answer(output: io::Result<Output>) -> Result<Option<PathBuf>, String> {
     match output {
         Ok(out) if out.status.success() => {
             let name = out.stdout.strip_suffix(b"\n").unwrap_or(&out.stdout);

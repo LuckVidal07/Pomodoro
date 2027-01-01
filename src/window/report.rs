@@ -164,6 +164,10 @@ fn sessions_card(ui: &mut Ui, r: &Report) {
                     )
                 };
                 row(ui, &session.subject, text);
+                if !session.item.is_empty() {
+                    let item = RichText::new(&session.item).size(13.0).color(pal().muted);
+                    ui.add(Label::new(item).truncate());
+                }
             }
         });
     }

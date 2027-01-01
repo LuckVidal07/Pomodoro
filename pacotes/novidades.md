@@ -1,5 +1,14 @@
 ## Novidades
 
+**1.10.0**: os computadores podem somar o tempo estudado. Em **Ajustes > Dados**, escolha em cada
+um a mesma pasta do Google Drive, do Dropbox, do OneDrive ou do Syncthing. O tempo e os itens
+feitos do checklist passam sozinhos; matérias e agenda, só quando você pedir.
+
+**1.9.0**: o foco pode contar também em um item do checklist. É opcional: escolha o item no ▶ do
+checklist do Timer ou no menu da bandeja. O tempo de cada item aparece ao lado das horas dele
+e nas sessões gravadas. Remover ou concluir um item não apaga o que já foi estudado. Na janela
+pequena, o nome da etapa volta a aparecer dentro do anel.
+
 **1.8.0**: o app inteiro está mais organizado. Os Ajustes têm quatro seções (Ritmo, Matérias,
 Geral e Dados), e cada matéria abre ao clicar. Conquistas separa maestria e medalhas, e as
 Dicas abrem por assunto. No Timer, a matéria fica em um quadro próprio. Na Agenda,
@@ -84,6 +93,15 @@ O instalador do Windows não tem assinatura paga, então o SmartScreen pode avis
 que o app não é conhecido: **Mais informações > Executar assim mesmo**.
 
 ## What's new
+
+**1.10.0**: your computers can add up their study time. In **Settings > Data**, choose the same
+Google Drive, Dropbox, OneDrive or Syncthing folder on each one. Time and finished checklist
+items sync on their own; subjects and schedule only when you ask.
+
+**1.9.0**: focus can also count toward a checklist item. It is optional: pick the item with ▶ in
+the Timer checklist or in the tray menu. The time of each item shows next to its hours and in
+the recorded sessions. Removing or completing an item never erases what you studied. In a small
+window, the stage name is back inside the ring.
 
 **1.8.0**: the whole app is tidier. Settings has four sections (Pace, Subjects, General and
 Data), and each subject opens with a click. Achievements separates mastery and medals, and
